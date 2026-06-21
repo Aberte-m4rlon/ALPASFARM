@@ -11,7 +11,7 @@ class LineageController extends Controller
     {
         $animals = Animal::with(['father', 'mother'])
             ->orderBy('tag_id')
-            ->get();
+            ->paginate(20);
 
         return view('lineage.index', compact('animals'));
     }
