@@ -14,6 +14,7 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyApiCors } from '../_lib/cors';
 import * as https from 'https';
 
 // ── In-Memory OTP store with TTL for serverless instances / direct verification ──
@@ -191,7 +192,7 @@ async function sendViaTwilio(
 // ── Main Serverless Handler ─────────────────────────────────────────────────
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Set CORS headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  applyApiCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 

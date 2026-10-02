@@ -26,6 +26,7 @@ export const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = 
   '/activity-log':     { title: 'Activity Log',         subtitle: 'Kasaysayan ng mga gawain sa bukid' },
   '/myai':             { title: 'AI Farm Assistant',    subtitle: 'Katuwang sa pagsasaka at kalusugan ng kambing at tupa' },
   '/camera-screening': { title: 'AI Health Scanner',    subtitle: 'Itutok ang camera sa kambing o tupa.' },
+  '/livestock-monitoring': { title: 'Smart Gate', subtitle: 'QR identification at livestock entry/exit monitoring.' },
   '/scanner':          { title: 'QR Scanner',           subtitle: 'I-scan ang QR code ng kambing o tupa' },
   '/admin':            { title: 'Mga User',             subtitle: 'Pamamahala ng mga user at bukid' },
   '/super-admin':      { title: 'Super Admin',          subtitle: 'Pangkalahatang kontrol sa system' },

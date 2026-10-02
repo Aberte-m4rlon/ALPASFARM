@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getSupabaseServer } from '../_lib/supabaseServer';
+import { applyApiCors } from '../_lib/cors';
 import {
   dispatchSms,
   dispatchEmail,
@@ -8,7 +9,7 @@ import {
 } from '../_lib/sender';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  applyApiCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 

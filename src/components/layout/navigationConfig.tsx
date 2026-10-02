@@ -13,6 +13,7 @@ import {
   Users,
   Bot,
   DollarSign,
+  ScanLine,
 } from 'lucide-react';
 import { GoatIcon } from './GoatIcon';
 
@@ -52,6 +53,12 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
         to: '/health',
         label: 'Health Monitoring',
         icon: <HeartPulse size={20} strokeWidth={2.2} />,
+        roles: ['super_admin'],
+      },
+      {
+        to: '/livestock-monitoring',
+        label: 'Smart Gate',
+        icon: <ScanLine size={20} strokeWidth={2.2} />,
         roles: ['super_admin'],
       },
       {
@@ -141,6 +148,12 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
         roles: ['system_admin'],
       },
       {
+        to: '/livestock-monitoring',
+        label: 'Smart Gate',
+        icon: <ScanLine size={20} strokeWidth={2.2} />,
+        roles: ['system_admin'],
+      },
+      {
         to: '/breeding',
         label: 'Breeding',
         icon: <Heart size={20} strokeWidth={2.2} />,
@@ -218,6 +231,12 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
       to: '/health',
       label: 'Health Monitoring',
       icon: <HeartPulse size={20} strokeWidth={2.2} />,
+      roles: ['farm_manager'],
+    },
+    {
+      to: '/livestock-monitoring',
+      label: 'Smart Gate',
+      icon: <ScanLine size={20} strokeWidth={2.2} />,
       roles: ['farm_manager'],
     },
     {

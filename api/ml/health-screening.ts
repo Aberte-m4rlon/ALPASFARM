@@ -25,6 +25,7 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyApiCors } from '../_lib/cors';
 
 // ── Scaler parameters (from trained StandardScaler) ────────────────────────
 // These are the exact mean/std values computed from the 720-record training set
@@ -266,7 +267,7 @@ function predict(input: HealthInput): {
 // ── Handler ────────────────────────────────────────────────────────────────
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  applyApiCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 

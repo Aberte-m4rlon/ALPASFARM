@@ -11,6 +11,7 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyApiCors } from '../_lib/cors';
 import * as https from 'https';
 
 const GROQ_HOST = 'api.groq.com';
@@ -94,7 +95,7 @@ function httpsGet(
 // ── Handler ───────────────────────────────────────────────────────────────────
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   // CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  applyApiCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 

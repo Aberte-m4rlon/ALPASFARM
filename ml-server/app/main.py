@@ -26,8 +26,18 @@ if sys.version_info >= (3, 14):
 
 from fastapi import FastAPI, UploadFile, File, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from app.model_loader import ModelLoader
 from app.inference import run_predictions
+from app.species_detector import (
+    MAX_IMAGE_BYTES,
+    InvalidImage,
+    SpeciesModelUnavailable,
+    decode_image,
+    detect as detect_goat_sheep,
+    model_status as goat_sheep_model_status,
+    verify_species_api_key,
+)
 from app import config, schemas
 
 # Setup logging
@@ -86,6 +96,49 @@ async def health():
         model_version="goat-yolov8-v2.0" if loader.yolo_model is not None else config.MODEL_VERSION,
         detection_engine=engine
     )
+
+
+@app.get("/api/v1/detect/health")
+async def species_detector_health():
+    """Health state for the strict goat/sheep detector; no fallback model is reported as ready."""
+    model = goat_sheep_model_status()
+    return {
+        "status": "ready" if model["model_loaded"] else "model_unavailable",
+        "model_loaded": model["model_loaded"],
+        "weights_present": model["weights_present"],
+        "model_version": model["version"],
+        "classes": model["classes"],
+    }
+
+
+@app.post("/api/v1/detect")
+async def detect_registered_species(
+    image: UploadFile = File(...),
+    x_api_key: str | None = Header(default=None),
+):
+    """Detect goat/sheep boxes only when the configured private weights are available."""
+    try:
+        verify_species_api_key(x_api_key)
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing API key.")
+    except SpeciesModelUnavailable:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Species detector is not configured.")
+
+    contents = await image.read(MAX_IMAGE_BYTES + 1)
+    await image.close()
+    if len(contents) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Image exceeds the upload limit.")
+    try:
+        decoded = decode_image(contents, image.content_type)
+    except InvalidImage as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
+
+    try:
+        return await run_in_threadpool(detect_goat_sheep, decoded)
+    except SpeciesModelUnavailable:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Species detector is not configured.")
+    except RuntimeError:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Species inference failed.")
 
 
 @app.post("/api/v1/predict", response_model=schemas.PredictResponse)

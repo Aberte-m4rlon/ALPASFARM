@@ -9,6 +9,7 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyApiCors } from './_lib/cors';
 import { createClient } from '@supabase/supabase-js';
 
 const KNOWN_PROJECT_REF = 'hhhagfydxhetspmudyrl';
@@ -44,7 +45,7 @@ function resolveCredentials(): { url: string; key: string } {
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   // CORS Headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  applyApiCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 

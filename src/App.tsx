@@ -27,6 +27,7 @@ import { AdminPage } from './pages/AdminPage';
 import { MyAIPage } from './pages/MyAIPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { CameraScreeningPage } from './pages/CameraScreeningPage';
+import { LivestockMonitoringPage } from './pages/LivestockMonitoringPage';
 import { ShieldAlert } from 'lucide-react';
 
 // ─── Route guards ──────────────────────────────────────────────────────────────
@@ -172,6 +173,7 @@ function AppRoutes() {
         <Route path="/settings" element={<RequireRole allowed={ALL_FARM_ROLES}><SettingsPage /></RequireRole>} />
         <Route path="/myai" element={<RequireRole allowed={ALL_FARM_ROLES}><MyAIPage /></RequireRole>} />
         <Route path="/camera-screening" element={<RequireRole allowed={ALL_FARM_ROLES}><CameraScreeningPage /></RequireRole>} />
+        <Route path="/livestock-monitoring" element={<RequireRole allowed={ALL_FARM_ROLES}><LivestockMonitoringPage /></RequireRole>} />
 
         {/* ── System Admin routes ── */}
         <Route path="/admin" element={<RequireRole allowed={['system_admin', 'super_admin']}><AdminPage /></RequireRole>} />

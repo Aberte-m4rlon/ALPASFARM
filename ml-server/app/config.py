@@ -4,8 +4,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Server Security
-API_KEY = os.getenv("API_KEY", "alpasfarm_ml_secret_key_2026")
-ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
+# Secrets are always supplied by the hosting environment; never use a shipped default.
+API_KEY = os.getenv("API_KEY", "")
+SPECIES_API_KEY = os.getenv("SPECIES_API_KEY", "")
+_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:5173,https://alpasfarm.vercel.app",
+)
+ALLOWED_ORIGINS = [origin.strip().rstrip("/") for origin in _origins.split(",") if origin.strip() and origin.strip() != "*"]
+if not ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS = ["http://localhost:5173"]
 
 # Model Config
 MODEL_VERSION = os.getenv("MODEL_VERSION", "goat-health-v1.0")

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:gate": "node --test tests/gate-domain.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.7.1",
