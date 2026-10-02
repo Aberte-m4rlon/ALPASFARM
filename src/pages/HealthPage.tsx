@@ -1,0 +1,3079 @@
+/**
+ * HealthPage.tsx — AlpasFarm Health Monitoring & Early Illness Prediction System
+ *
+ * FEATURES & WORKFLOW:
+ *   1. Dedicated Health Monitoring Dashboard with Live DB counts
+ *   2. Prominent Early Illness Prediction Hero Banner
+ *   3. 4 Responsive Summary Metric Cards (Total Animals, High Risk, Moderate Risk, Low Risk)
+ *   4. Priority Health Alerts ("Animals Requiring Immediate Attention") with vitals and review action
+ *   5. Quick Actions Grid (AI Health Scanner, Record Health Check, Health History, Health Reports)
+ *   6. Complete Health History Logs & Clinical Search
+ *   7. Mobile-First Early Illness Prediction Modal with Computer Vision Camera ML
+ */
+
+import { useState, useMemo, useRef, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { useFarmData } from '../lib/useFarmData';
+
+import { useAuth } from '../lib/auth';
+import { supabase } from '../lib/supabase';
+import { useToast } from '../components/ui/Toast';
+import { Modal, ModalHeader, ModalBody, ModalFooter, ConfirmDialog } from '../components/ui/Modal';
+import {
+  HeartPulse,
+  Sparkles,
+  PawPrint,
+  Activity,
+  ShieldAlert,
+  AlertTriangle,
+  AlertCircle,
+  CheckCircle2,
+  Camera,
+  Stethoscope,
+  FileBarChart,
+  ClipboardList,
+  Search,
+  Trash2,
+  ChevronDown,
+  ChevronRight,
+  Brain,
+  HelpCircle,
+  Thermometer,
+  Calendar,
+  ArrowUpRight,
+  ArrowRight,
+  ShieldCheck,
+  Info,
+  Clock,
+  AlertOctagon,
+  Syringe,
+  Pill,
+  Package,
+  Loader2,
+  Heart,
+  Eye,
+} from 'lucide-react';
+import { formatDate } from '../lib/analytics';
+import { simplifyHealthObservation } from '../lib/farmerTerminology';
+import type { HealthRecord, Animal, TreatmentStatus, TreatmentUsageType, HealthStatus } from '../types';
+import { isMedicineCategory, isDewormerCategory, isSupplementCategory, consumeInventoryStock, isItemExpired } from '../lib/inventoryOperations';
+import {
+  MedicationTreatmentModal,
+  CameraFirstHealthModal,
+  HealthScanThumbnail,
+  HealthScanLightboxModal,
+  HealthScanDetailImageCard,
+  resolveHealthImage,
+  AnimalHealthDashboard,
+  HealthCaseModal,
+  TreatmentManagementModal,
+  DewormingModal,
+} from '../components/domain/health';
+
+
+
+/**
+ * Cleans and formats raw AI/database symptoms and observation reasons into readable farm summaries in Taglish.
+ * Removes raw technical prefixes like [Observation], [Database History], etc. and prevents UI overflow.
+ */
+export function formatHealthReasons(
+  rawText: string | null | undefined,
+  maxItems: number = 3,
+): { summary: string; items: string[]; totalCount: number } {
+  if (!rawText || !rawText.trim()) {
+    return {
+      summary: 'Maayos ang kalagayan • Walang napansing kakaiba',
+      items: ['Maayos ang kalagayan'],
+      totalCount: 1,
+    };
+  }
+
+  // Split on semicolons, pipes, newlines, or multiple spaces
+  const rawParts = rawText
+    .split(/[;\n|]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const cleanedItems: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of rawParts) {
+    let cleaned = part
+      // Remove technical tags like [Observation], [Database History], [Early Warning], etc.
+      .replace(/\[(?:Observation|Database History|Early Warning|Camera ML|AI Assessment|Clinical|Vitals|Historical|Risk Factor)\]\s*/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Strip leading / trailing bullets, dashes, colons
+    cleaned = cleaned.replace(/^[-•*–—,:]+\s*/, '').replace(/[-•*–—,:]+$/, '').trim();
+
+    if (!cleaned) continue;
+
+    // Convert clinical symptom to plain farmer Taglish
+    cleaned = simplifyHealthObservation(cleaned);
+    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+
+    const lowerKey = cleaned.toLowerCase();
+    if (!seen.has(lowerKey)) {
+      seen.add(lowerKey);
+      cleanedItems.push(cleaned);
+    }
+  }
+
+  if (cleanedItems.length === 0) {
+    return {
+      summary: 'Karaniwang health check • Normal ang sigla',
+      items: ['Karaniwang health check'],
+      totalCount: 1,
+    };
+  }
+
+  const displayed = cleanedItems.slice(0, maxItems);
+  const remaining = cleanedItems.length - maxItems;
+
+  let summary = displayed.join(' • ');
+  if (remaining > 0) {
+    summary += ` • +${remaining} pa`;
+  }
+
+  return {
+    summary,
+    items: cleanedItems,
+    totalCount: cleanedItems.length,
+  };
+}
+
+/**
+ * Returns metadata for consistent, non-wrapping risk badges & styling (ZERO emojis, Lucide icons only).
+ * 4 Farmer Statuses:
+ * - Maayos (Heart icon, green)
+ * - Bantayan (Eye icon, amber)
+ * - Kailangan ng Atensyon (AlertTriangle icon, orange)
+ * - Kailangan ng Gamot (Pill icon, red)
+ */
+export function getRecordRiskMeta(r: HealthRecord) {
+  const score = r.risk_score ?? 0;
+  const level = (r.risk_level || '').toLowerCase();
+  const notes = (r.notes || '').toLowerCase();
+  const conditions = (r.detected_conditions || '').toLowerCase();
+
+  const needsMed = score >= 80 || level === 'critical' || conditions.includes('gamot') || notes.includes('gamot') || notes.includes('wound') || notes.includes('pneumonia');
+
+  if (needsMed) {
+    return {
+      key: 'critical',
+      label: 'Kailangan ng Gamot',
+      score,
+      badgeClass: 'risk-badge-critical',
+      cardClass: 'record-card-critical',
+      Icon: Pill,
+      color: '#DC2626',
+      badgeBg: 'rgba(220, 38, 38, 0.1)',
+      badgeBorder: '#DC2626',
+      nextCheck: 'Agad-agad / Sa loob ng 12 oras',
+    };
+  }
+  if (score >= 55 || level === 'high') {
+    return {
+      key: 'high',
+      label: 'Kailangan ng Atensyon',
+      score,
+      badgeClass: 'risk-badge-high',
+      cardClass: 'record-card-high',
+      Icon: AlertTriangle,
+      color: '#EA580C',
+      badgeBg: 'rgba(234, 88, 12, 0.1)',
+      badgeBorder: '#EA580C',
+      nextCheck: 'Sa loob ng 24 oras',
+    };
+  }
+  if (score >= 25 || level === 'moderate' || level === 'medium') {
+    return {
+      key: 'moderate',
+      label: 'Bantayan',
+      score,
+      badgeClass: 'risk-badge-mod',
+      cardClass: 'record-card-mod',
+      Icon: Eye,
+      color: '#D97706',
+      badgeBg: 'rgba(217, 119, 6, 0.1)',
+      badgeBorder: '#D97706',
+      nextCheck: 'Sa loob ng 48 oras',
+    };
+  }
+  return {
+    key: 'low',
+    label: 'Maayos',
+    score,
+    badgeClass: 'risk-badge-low',
+    cardClass: 'record-card-low',
+    Icon: Heart,
+    color: '#16A34A',
+    badgeBg: 'rgba(22, 163, 74, 0.1)',
+    badgeBorder: '#16A34A',
+    nextCheck: 'Sa loob ng 7 araw',
+  };
+}
+
+export function HealthPage() {
+  const farmData = useFarmData();
+  const { user, profile } = useAuth();
+  const isSuperAdmin = profile?.role === 'super_admin';
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  // Animal Health Management System Suite State
+  const [healthSuiteTab, setHealthSuiteTab] = useState<'dashboard' | 'camera_logs'>('dashboard');
+  const [healthCaseModalOpen, setHealthCaseModalOpen] = useState(false);
+  const [treatmentManagementModalOpen, setTreatmentManagementModalOpen] = useState(false);
+  const [dewormingModalOpen, setDewormingModalOpen] = useState(false);
+  const [selectedAnimalForSuite, setSelectedAnimalForSuite] = useState<string | undefined>(undefined);
+
+  // Modal State
+  const [modalOpen, setModalOpen] = useState(false);
+  const [selectedAnimalId, setSelectedAnimalId] = useState<string>('');
+
+  // Filters & UI State
+  const [fRisk, setFRisk] = useState<string>('All');
+  const [fAnimal, setFAnimal] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [expandedRecordId, setExpandedRecordId] = useState<string | null>(null);
+  const [selectedRecordForDetail, setSelectedRecordForDetail] = useState<HealthRecord | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [scanLightboxUrl, setScanLightboxUrl] = useState<string | null>(null);
+  const [scanLightboxRecord, setScanLightboxRecord] = useState<HealthRecord | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<HealthRecord | null>(null);
+
+  // Medication / Treatment Modal State
+  const [treatmentModalOpen, setTreatmentModalOpen] = useState(false);
+  const [treatAnimalId, setTreatAnimalId] = useState('');
+  const [treatItemId, setTreatItemId] = useState('');
+  const [treatQty, setTreatQty] = useState('');
+  const [treatDosage, setTreatDosage] = useState('');
+  const [treatFrequency, setTreatFrequency] = useState('Once daily');
+  const [treatStartDate, setTreatStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [treatEndDate, setTreatEndDate] = useState('');
+  const [treatStatus, setTreatStatus] = useState<TreatmentStatus>('Kasalukuyang Ginagamot');
+  const [treatUsageType, setTreatUsageType] = useState<TreatmentUsageType>('Medication');
+  const [treatReason, setTreatReason] = useState('');
+  const [treatNotes, setTreatNotes] = useState('');
+  const [treatSaving, setTreatSaving] = useState(false);
+
+  // Active animals list (strictly excluding sold / archived animals)
+  const activeAnimals = useMemo(() => {
+    return farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+  }, [farmData.animals]);
+
+  // Available medicines from inventory for treatment modal
+  const availableMedicines = useMemo(() => {
+    return farmData.inventory.filter((item) => {
+      const isMed = isMedicineCategory(item.category) || isDewormerCategory(item.category) || isSupplementCategory(item.category);
+      return isMed && (item.quantity ?? 0) > 0 && !isItemExpired(item.expiry_date);
+    });
+  }, [farmData.inventory]);
+
+
+  // 4 Health Summary Statistics (Priority Order: Gamot -> Atensyon -> Bantayan -> Maayos)
+  const stats = useMemo(() => {
+    let needsMedication = 0;
+    let needsAttention = 0;
+    let modRisk = 0;
+    let lowRisk = 0;
+
+    activeAnimals.forEach((a) => {
+      // Check if animal has an active medication record in healthRecords
+      const hasActiveMed = farmData.healthRecords.some((r) => {
+        if (r.animal_id !== a.id) return false;
+        const text = `${r.notes ?? ''} ${r.reasons ?? ''} ${r.recommendation ?? ''}`;
+        const hasStatus = text.includes('Kailangan ng Gamot') || text.includes('Kasalukuyang Ginagamot') || text.includes('Hindi pa Nabibigyan');
+        const isDone = text.includes('Tapos na ang Gamot');
+        return hasStatus && !isDone;
+      });
+
+      const score = a.health_risk_score ?? 0;
+      const status = (a.health_status as string) ?? '';
+      if (hasActiveMed || score >= 80 || status === 'Critical' || status === 'Sick') {
+        needsMedication++;
+      } else if (score >= 50 || status === 'At Risk' || status === 'Needs Attention') {
+        needsAttention++;
+      } else if (score >= 25 || status === 'Monitor' || status === 'Under Observation') {
+        modRisk++;
+      } else {
+        lowRisk++;
+      }
+    });
+
+    return {
+      total: activeAnimals.length,
+      needsMedication,
+      needsAttention,
+      modRisk,
+      lowRisk,
+    };
+  }, [activeAnimals, farmData.healthRecords]);
+
+  // Priority Health Alerts ("Animals Requiring Immediate Attention")
+  const priorityAnimals = useMemo(() => {
+    const list: {
+      animal: Animal;
+      record?: HealthRecord;
+      riskScore: number;
+      riskLevel: 'High' | 'Moderate' | 'Low';
+      condition: string;
+      heartRate: number | null;
+      weight: number | null;
+      lastCheck: string | null;
+      delta: number;
+    }[] = [];
+
+    activeAnimals.forEach((animal) => {
+      const records = farmData.healthRecords
+        .filter((r) => r.animal_id === animal.id)
+        .sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime());
+
+      const latest = records[0];
+      const prev = records[1];
+      const delta = latest && prev ? latest.risk_score - prev.risk_score : 0;
+      const score = latest?.risk_score ?? animal.health_risk_score ?? 0;
+      const isHigh = score >= 65 || animal.health_status === 'Critical' || animal.health_status === 'At Risk';
+      const isMod = (score >= 35 && score < 65) || animal.health_status === 'Monitor';
+      const isJump = delta >= 20;
+
+      if (isHigh || isJump || isMod) {
+        list.push({
+          animal,
+          record: latest,
+          riskScore: score,
+          riskLevel: isHigh ? 'High' : isMod ? 'Moderate' : 'Low',
+          condition:
+            latest?.detected_conditions ||
+            latest?.reasons ||
+            (isHigh ? 'High illness risk flagged' : 'Requires monitoring'),
+          heartRate: latest?.heart_rate ?? null,
+          weight: animal.weight_kg ?? null,
+          lastCheck: latest?.record_date ?? null,
+          delta,
+        });
+      }
+    });
+
+    // Sort highest risk first
+    return list.sort((a, b) => b.riskScore - a.riskScore);
+  }, [activeAnimals, farmData.healthRecords]);
+
+  // Filtered health records for history table
+  const filteredRecords = useMemo(() => {
+    return farmData.healthRecords
+      .filter((r) => {
+        if (fRisk !== 'All') {
+          const meta = getRecordRiskMeta(r);
+          if (fRisk.toLowerCase() !== meta.key) return false;
+        }
+        if (fAnimal !== 'All' && r.animal_id !== fAnimal) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const anName = farmData.animals.find((a) => a.id === r.animal_id)?.name.toLowerCase() ?? '';
+          const tag = farmData.animals.find((a) => a.id === r.animal_id)?.tag_id.toLowerCase() ?? '';
+          const reasons = (r.reasons ?? '').toLowerCase();
+          const conditions = (r.detected_conditions ?? '').toLowerCase();
+          if (!anName.includes(q) && !tag.includes(q) && !reasons.includes(q) && !conditions.includes(q)) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime());
+  }, [farmData.healthRecords, farmData.animals, fRisk, fAnimal, searchQuery]);
+
+  // Open Camera-First Health Check Modal
+  const openPredictionModal = (preselectedAnimalId?: string) => {
+    const idToSelect = preselectedAnimalId || '';
+    setSelectedAnimalId(idToSelect);
+    setModalOpen(true);
+  };
+
+  const location = useLocation();
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('action') === 'add' || params.get('action') === 'check') {
+      const qAnimal = params.get('animalId') || undefined;
+      openPredictionModal(qAnimal);
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.search]);
+
+
+  const handleDeleteRecord = async () => {
+    if (!confirmDelete || !user) return;
+    try {
+      let query = supabase.from('health_records').delete().eq('id', confirmDelete.id);
+      if (!isSuperAdmin) {
+        query = query.eq('user_id', user.id);
+      }
+      const { error } = await query;
+      if (error) throw error;
+      toast('Health record deleted successfully.', 'success');
+      setConfirmDelete(null);
+      farmData.refresh();
+    } catch {
+      toast('Failed to delete record.', 'error');
+    }
+  };
+
+  const handleSaveTreatment = async () => {
+    if (!treatAnimalId || !treatItemId || !user) {
+      toast('Piliin ang kambing o tupa at ang gamot mula sa imbentaryo.', 'error');
+      return;
+    }
+
+    const animal = farmData.animals.find((a) => a.id === treatAnimalId);
+    if (!animal) {
+      toast('Hindi mahanap ang napiling alaga.', 'error');
+      return;
+    }
+    if (animal.user_id !== user.id && !isSuperAdmin) {
+      toast('Walang pahintulot na gamutin ang alagang ito.', 'error');
+      return;
+    }
+
+    const item = farmData.inventory.find((i) => i.id === treatItemId);
+    if (!item) {
+      toast('Hindi mahanap ang gamot sa imbentaryo.', 'error');
+      return;
+    }
+    if (item.user_id !== user.id && !isSuperAdmin) {
+      toast('Walang pahintulot sa gamot na ito.', 'error');
+      return;
+    }
+
+    const qty = Number(treatQty);
+    if (!treatQty || isNaN(qty) || qty <= 0) {
+      toast('Maglagay ng wastong dami na ibabawas sa imbentaryo.', 'error');
+      return;
+    }
+    if (qty > Number(item.quantity)) {
+      toast(`❌ Hindi sapat ang stock ng gamot. Available lang: ${item.quantity} ${item.unit}.`, 'error');
+      return;
+    }
+
+    if (item.expiry_date && isItemExpired(item.expiry_date)) {
+      toast(`⚠️ Expired na ang gamot na ito noong ${item.expiry_date}. Hindi maaaring ibigay sa alaga.`, 'error');
+      return;
+    }
+
+    setTreatSaving(true);
+    try {
+      // 1. Consume from Inventory & write to inventory_transactions ledger atomically
+      const consumeRes = await consumeInventoryStock({
+        userId: user.id,
+        isSuperAdmin,
+        item,
+        quantity: qty,
+        usageType: treatUsageType === 'Deworming' ? 'deworming' : 'medication',
+        animalId: animal.id,
+        animalTag: animal.tag_id,
+        animalName: animal.name,
+        referenceType: 'animal',
+        referenceId: animal.id,
+        reason: `${treatUsageType} — ${treatStatus}: ${treatReason || item.name}`,
+        notes: `Gamot: ${item.name} (${qty} ${item.unit}). Dosis: ${treatDosage || `${qty} ${item.unit}`}, Dalas: ${treatFrequency}. Simula: ${treatStartDate}${
+          treatEndDate ? `, Hanggang: ${treatEndDate}` : ''
+        }. Katayuan: ${treatStatus}. ${treatNotes}`.trim(),
+      });
+
+      if (!consumeRes.success) {
+        toast(consumeRes.error || 'Hindi sapat ang stock sa imbentaryo.', 'error');
+        setTreatSaving(false);
+        return;
+      }
+
+      // 2. Insert into health_records for full clinical history & dashboard tracking
+      const isCompleted = treatStatus === 'Tapos na ang Gamot';
+      const isCritical = treatStatus === 'Kailangan ng Gamot' || treatStatus === 'Kasalukuyang Ginagamot';
+      const { error: healthErr } = await supabase.from('health_records').insert({
+        user_id: user.id,
+        animal_id: animal.id,
+        record_date: treatStartDate,
+        reasons: `Gamot / Lunas: ${item.name} (${treatStatus})`,
+        recommendation: `Katayuan ng Gamot: ${treatStatus}. Dalas: ${treatFrequency}.`,
+        notes: `Uri: ${treatUsageType} | Gamot: ${item.name} | Dami: ${qty} ${item.unit} | Dosis: ${treatDosage || `${qty} ${item.unit}`} | Dalas: ${treatFrequency} | Katayuan: ${treatStatus} | Simula: ${treatStartDate}${
+          treatEndDate ? ` | Hanggang: ${treatEndDate}` : ''
+        } | Dahilan: ${treatReason || 'Pangangasiwa ng Gamot'} | Tala: ${treatNotes}`.trim(),
+        risk_level: isCompleted ? 'Low' : isCritical ? 'Moderate' : 'Low',
+        risk_score: isCompleted ? 5 : isCritical ? 60 : 20,
+      });
+      if (healthErr) throw healthErr;
+
+      // 3. Synchronize animal's health_status
+      let newHealthStatus: HealthStatus | null = null;
+      if (isCompleted) {
+        newHealthStatus = 'Healthy';
+      } else if (isCritical) {
+        newHealthStatus = 'Critical';
+      }
+
+      if (newHealthStatus) {
+        let animalUpdate = supabase.from('animals').update({ health_status: newHealthStatus }).eq('id', animal.id);
+        if (!isSuperAdmin) {
+          animalUpdate = animalUpdate.eq('user_id', user.id);
+        }
+        await animalUpdate;
+      }
+
+      toast(`Nai-save ang ${treatUsageType}! Nabawasan ng ${qty} ${item.unit} ang ${item.name} sa imbentaryo.`, 'success');
+      setTreatmentModalOpen(false);
+      setTreatAnimalId('');
+      setTreatItemId('');
+      setTreatQty('');
+      setTreatDosage('');
+      setTreatFrequency('Once daily');
+      setTreatStartDate(new Date().toISOString().split('T')[0]);
+      setTreatEndDate('');
+      setTreatStatus('Kasalukuyang Ginagamot');
+      setTreatUsageType('Medication');
+      setTreatReason('');
+      setTreatNotes('');
+      farmData.refresh();
+    } catch (err: any) {
+      toast(err.message || 'Hindi mai-save ang paggamit ng gamot.', 'error');
+    } finally {
+      setTreatSaving(false);
+    }
+  };
+
+  const animalName = (id: string) => farmData.animals.find((a) => a.id === id)?.name ?? 'Unknown Animal';
+  const animalTag = (id: string) => farmData.animals.find((a) => a.id === id)?.tag_id ?? '';
+
+  return (
+    <div className="health-page-container">
+      {/* ── 1. PAGE HEADER ── */}
+      <div className="health-page-header">
+        <div className="health-header-left">
+          <div className="health-icon-badge">
+            <HeartPulse size={22} color="#238B45" />
+          </div>
+          <div>
+            <h1 className="health-page-title">Health Monitoring</h1>
+            <p className="health-page-subtitle">
+              Subaybayan ang kalagayan ng bawat kambing at tupa.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* ── MODE SWITCHER ── */}
+      <div style={{ display: 'flex', gap: 10, marginBottom: 20, borderBottom: '1px solid var(--border, #e5e7eb)', paddingBottom: 10, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={() => setHealthSuiteTab('dashboard')}
+          style={{
+            padding: '10px 18px',
+            borderRadius: '10px',
+            fontSize: 14,
+            fontWeight: 700,
+            border: 'none',
+            backgroundColor: healthSuiteTab === 'dashboard' ? '#238B45' : 'var(--surface-muted, #f3f4f6)',
+            color: healthSuiteTab === 'dashboard' ? '#ffffff' : 'var(--text-secondary, #4b5563)',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            transition: 'all 0.15s ease',
+          }}
+        >
+          <HeartPulse size={18} />
+          <span>Animal Health Management System</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHealthSuiteTab('camera_logs')}
+          style={{
+            padding: '10px 18px',
+            borderRadius: '10px',
+            fontSize: 14,
+            fontWeight: 700,
+            border: 'none',
+            backgroundColor: healthSuiteTab === 'camera_logs' ? '#238B45' : 'var(--surface-muted, #f3f4f6)',
+            color: healthSuiteTab === 'camera_logs' ? '#ffffff' : 'var(--text-secondary, #4b5563)',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            transition: 'all 0.15s ease',
+          }}
+        >
+          <Camera size={18} />
+          <span>Camera Health Check & Logs</span>
+        </button>
+      </div>
+
+      {healthSuiteTab === 'dashboard' ? (
+        <AnimalHealthDashboard
+          onOpenAssessmentModal={() => openPredictionModal()}
+          onOpenCaseModal={() => {
+            setSelectedAnimalForSuite(undefined);
+            setHealthCaseModalOpen(true);
+          }}
+          onOpenTreatmentModal={() => {
+            setSelectedAnimalForSuite(undefined);
+            setTreatmentManagementModalOpen(true);
+          }}
+          onOpenDewormingModal={() => {
+            setSelectedAnimalForSuite(undefined);
+            setDewormingModalOpen(true);
+          }}
+          onSelectAnimal={(id) => navigate(`/animals/${id}`)}
+        />
+      ) : (
+        <>
+          {/* ── 2. PRIMARY ACTIONS ── */}
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
+            <button
+              type="button"
+              className="health-primary-scanner-btn"
+              onClick={() => openPredictionModal()}
+              style={{ flex: '1 1 240px', maxWidth: 360 }}
+            >
+              <Camera size={18} />
+              <span>Health Check</span>
+              <ArrowRight size={16} className="scanner-arrow-icon" />
+            </button>
+          </div>
+
+      {/* ── 3. 4 HEALTH SUMMARY METRIC CARDS (FARMER ORDER) ── */}
+      <div className="health-summary-grid">
+        {/* 1. Kambing at Tupa na Maayos */}
+        <div
+          className={`health-stat-card low-risk-card ${fRisk === 'low' ? 'stat-card-active' : ''}`}
+          onClick={() => setFRisk(fRisk === 'low' ? 'All' : 'low')}
+          style={{ cursor: 'pointer' }}
+        >
+          <div className="stat-card-header">
+            <span className="stat-label low-risk-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Heart size={16} color="#16A34A" />
+              <span>Maayos</span>
+            </span>
+            <CheckCircle2 size={18} color="#16A34A" />
+          </div>
+          <div className="stat-value low-risk-value">
+            {stats.lowRisk}
+          </div>
+          <div className="stat-subtext low-risk-subtext">Malusog ang kawan</div>
+        </div>
+
+        {/* 2. Kambing at Tupa na Bantayan */}
+        <div
+          className={`health-stat-card mod-risk-card ${fRisk === 'moderate' ? 'stat-card-active' : ''}`}
+          onClick={() => setFRisk(fRisk === 'moderate' ? 'All' : 'moderate')}
+          style={{ cursor: 'pointer' }}
+        >
+          <div className="stat-card-header">
+            <span className="stat-label mod-risk-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Eye size={16} color="#D97706" />
+              <span>Bantayan</span>
+            </span>
+            <AlertTriangle size={18} color="#D97706" />
+          </div>
+          <div className="stat-value mod-risk-value">
+            {stats.modRisk}
+          </div>
+          <div className="stat-subtext mod-risk-subtext">Obserbahan ang sigla</div>
+        </div>
+
+        {/* 3. Kambing at Tupa na Kailangan ng Atensyon */}
+        <div
+          className={`health-stat-card high-risk-card ${fRisk === 'high' ? 'stat-card-active' : ''}`}
+          onClick={() => setFRisk(fRisk === 'high' ? 'All' : 'high')}
+          style={{ cursor: 'pointer' }}
+        >
+          <div className="stat-card-header">
+            <span className="stat-label high-risk-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={16} color="#EA580C" />
+              <span>Kailangan ng Atensyon</span>
+            </span>
+            <ShieldAlert size={18} color="#EA580C" />
+          </div>
+          <div className="stat-value high-risk-value">
+            {stats.needsAttention}
+          </div>
+          <div className="stat-subtext high-risk-subtext">Agarang suriin</div>
+        </div>
+
+        {/* 4. Kambing at Tupa na Kailangan ng Gamot */}
+        <div
+          className={`health-stat-card med-needed-card ${fRisk === 'critical' ? 'stat-card-active' : ''}`}
+          onClick={() => setFRisk(fRisk === 'critical' ? 'All' : 'critical')}
+          style={{ cursor: 'pointer' }}
+        >
+          <div className="stat-card-header">
+            <span className="stat-label med-needed-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Pill size={16} color="#DC2626" />
+              <span>Kailangan ng Gamot</span>
+            </span>
+            <AlertOctagon size={18} color="#EF4444" />
+          </div>
+          <div className="stat-value med-needed-value">
+            {stats.needsMedication}
+          </div>
+          <div className="stat-subtext med-needed-subtext">Agad na bigyan ng lunas</div>
+        </div>
+      </div>
+
+      {/* ── 4. PRIORITY HEALTH ALERTS ("Animals Requiring Immediate Attention") ── */}
+      <div className="priority-alerts-section">
+        <div className="section-header">
+          <div className="section-title-group">
+            <ShieldAlert size={20} color="#EF4444" />
+            <h2 className="section-title">Kambing at Tupa na Nangangailangan ng Atensyon</h2>
+          </div>
+          <span className="badge badge-critical" style={{ fontSize: 12, padding: '4px 10px', borderRadius: 20 }}>
+            {priorityAnimals.length} May Paalala
+          </span>
+        </div>
+
+        {priorityAnimals.length === 0 ? (
+          <div className="priority-empty-state">
+            <CheckCircle2 size={36} color="#16A34A" />
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text)' }}>
+                Lahat ng kambing at tupa ay nasa maayos na kalagayan
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+                Walang aktibong kritikal na alerto o biglaang pagtaas ng risk sa bukid.
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="priority-animals-grid">
+            {priorityAnimals.map((item) => {
+              const isHigh = item.riskLevel === 'High';
+              return (
+                <div key={item.animal.id} className={`priority-animal-card ${isHigh ? 'card-high' : 'card-mod'}`}>
+                  <div className="card-top-row">
+                    <div>
+                      <div className="animal-title-row">
+                        <span className="animal-name">{item.animal.name}</span>
+                        <span className="animal-tag">{item.animal.tag_id}</span>
+                        <span className="species-badge">{item.animal.species || 'Goat'}</span>
+                      </div>
+                      <div className="condition-text">{item.condition}</div>
+                    </div>
+
+                    <div className="risk-badge-group">
+                      <span className={`risk-pill ${isHigh ? 'risk-pill-high' : 'risk-pill-mod'}`}>
+                        {isHigh ? 'Kailangan ng Atensyon' : 'Bantayan'}
+                      </span>
+                      {item.delta >= 20 && (
+                        <span className="jump-badge">+{item.delta}% Pagtaas</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Vitals & Summary Row */}
+                  <div className="vitals-row">
+                    <div className="vital-item">
+                      <Activity size={13} color="var(--text-secondary)" />
+                      <span>Heart: <strong>{item.heartRate ? `${item.heartRate} bpm` : 'Hindi nasukat'}</strong></span>
+                    </div>
+                    <div className="vital-item">
+                      <PawPrint size={13} color="var(--text-secondary)" />
+                      <span>Weight: <strong>{item.weight ? `${item.weight} kg` : 'Hindi nakatala'}</strong></span>
+                    </div>
+                    <div className="vital-item">
+                      <Calendar size={13} color="var(--text-secondary)" />
+                      <span>Huling Check: <strong>{item.lastCheck ? formatDate(item.lastCheck) : 'Wala pa'}</strong></span>
+                    </div>
+                  </div>
+
+                  {/* Card Action */}
+                  <div className="card-action-row">
+                    <button
+                      type="button"
+                      className="priority-animal-check-btn"
+                      onClick={() => openPredictionModal(item.animal.id)}
+                    >
+                      <Camera size={14} />
+                      <span>Suriin ang Alaga</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ── 5. QUICK ACTIONS SECTION ── */}
+      <div className="quick-actions-section">
+        <h2 className="section-title" style={{ marginBottom: 14 }}>Mabilis na Aksyon</h2>
+        <div className="quick-actions-grid">
+          {/* Card 1: Record Health Check */}
+          <div className="action-card" onClick={() => openPredictionModal()}>
+            <div className="action-card-icon icon-green">
+              <Stethoscope size={22} color="#238B45" />
+            </div>
+            <div className="action-card-title">Magsagawa ng Health Check</div>
+            <div className="action-card-desc">I-scan ang kambing o tupa gamit ang camera para sa mabilis na health check</div>
+            <div className="action-card-arrow">
+              <ArrowUpRight size={16} />
+            </div>
+          </div>
+
+          {/* Card 2: Health History */}
+          <div
+            className="action-card"
+            onClick={() => {
+              const el = document.getElementById('health-history-section');
+              if (el) el.scrollIntoView({ behavior: 'smooth' });
+            }}
+          >
+            <div className="action-card-icon icon-green">
+              <ClipboardList size={22} color="#238B45" />
+            </div>
+            <div className="action-card-title">Kasaysayan ng Kalusugan</div>
+            <div className="action-card-desc">Tingnan ang lahat ng nakaraang health records</div>
+            <div className="action-card-arrow">
+              <ArrowUpRight size={16} />
+            </div>
+          </div>
+
+          {/* Card 3: Gamot at Deworming */}
+          <div className="action-card" onClick={() => setTreatmentModalOpen(true)}>
+            <div className="action-card-icon icon-green">
+              <Syringe size={22} color="#238B45" />
+            </div>
+            <div className="action-card-title">Gamot at Deworming</div>
+            <div className="action-card-desc">Magbigay ng gamot, purga, o bitamina mula sa imbentaryo</div>
+            <div className="action-card-arrow">
+              <ArrowUpRight size={16} />
+            </div>
+          </div>
+
+          {/* Card 4: Health Reports */}
+          <div className="action-card" onClick={() => navigate('/reports')}>
+            <div className="action-card-icon icon-green">
+              <FileBarChart size={22} color="#238B45" />
+            </div>
+            <div className="action-card-title">Mga Ulat sa Kalusugan</div>
+            <div className="action-card-desc">Bumuo ng diagnostic summaries at clinical export</div>
+            <div className="action-card-arrow">
+              <ArrowUpRight size={16} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── 7. HEALTH HISTORY & LOGS ── */}
+      <div id="health-history-section" className="health-history-section">
+        <div className="history-section-header">
+          <div className="history-title-group">
+            <Stethoscope size={20} color="#238B45" />
+            <h2 className="section-title">Kasaysayan at Talaan ng Kalusugan</h2>
+          </div>
+          <span className="history-count-badge">
+            {filteredRecords.length} {filteredRecords.length === 1 ? 'RECORD NA NAKITA' : 'MGA RECORD NA NAKITA'}
+          </span>
+        </div>
+
+        {/* Filter Toolbar */}
+        <div className="history-filter-bar">
+          <div className="search-input-wrapper">
+            <Search size={16} color="var(--text-secondary)" className="search-icon" />
+            <input
+              type="text"
+              className="input search-input"
+              placeholder="Maghanap ng animal, ID, breed, o sintomas..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <div className="filter-selects-row">
+            <select
+              className="input select-input"
+              value={fRisk}
+              onChange={(e) => setFRisk(e.target.value)}
+            >
+              <option value="All">Lahat ng Risk Level</option>
+              <option value="critical">Kritikal na Risk</option>
+              <option value="high">Mataas ang Risk</option>
+              <option value="moderate">Bantayan</option>
+              <option value="low">Maayos / Mababang Risk</option>
+            </select>
+
+            <select
+              className="input select-input"
+              value={fAnimal}
+              onChange={(e) => setFAnimal(e.target.value)}
+            >
+              <option value="All">Lahat ng Kambing at Tupa</option>
+              {activeAnimals.map((a) => (
+                <option key={a.id} value={a.id}>
+                  [{a.species || 'Goat'}] {a.name} ({a.tag_id})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Records List */}
+        {filteredRecords.length === 0 ? (
+          <div className="records-empty-state">
+            <HeartPulse size={40} color="var(--border)" style={{ margin: '0 auto 12px' }} />
+            <p style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text)' }}>
+              Wala pang health records na tumutugma sa filter.
+            </p>
+            <p style={{ fontSize: 13, marginTop: 4, color: 'var(--text-secondary)' }}>
+              Mag-scan ng hayop para awtomatikong makabuo ng Health Record.
+            </p>
+          </div>
+        ) : (
+          <div className="records-list">
+            {filteredRecords.map((r) => {
+              const anName = animalName(r.animal_id);
+              const tag = animalTag(r.animal_id);
+              const riskMeta = getRecordRiskMeta(r);
+              const reasonsData = formatHealthReasons(r.detected_conditions || r.reasons, 3);
+
+              return (
+                <div
+                  key={r.id}
+                  className={`health-log-card ${riskMeta.cardClass}`}
+                  onClick={() => {
+                    setSelectedRecordForDetail(r);
+                    setDetailModalOpen(true);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      setSelectedRecordForDetail(r);
+                      setDetailModalOpen(true);
+                    }
+                  }}
+                >
+                  {/* Left Icon Badge or Saved Health Scan Thumbnail */}
+                  <div
+                    className="health-log-icon-box"
+                    style={{
+                      padding: 0,
+                      background: 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <HealthScanThumbnail
+                      record={r}
+                      size={44}
+                      fallbackIcon={<Stethoscope size={18} />}
+                      onClick={(url, rec) => {
+                        setScanLightboxUrl(url);
+                        setScanLightboxRecord(rec);
+                      }}
+                    />
+                  </div>
+
+                  {/* Main Content Info */}
+                  <div className="health-log-main">
+                    <div className="health-log-header-line">
+                      <span className="health-log-animal-name" title={anName}>{anName}</span>
+                      {tag && <span className="health-log-tag-badge">{tag}</span>}
+                      <span className="health-log-date-badge">• {formatDate(r.record_date)}</span>
+                    </div>
+                    <div className="health-log-symptoms" title={reasonsData.items.join(' • ')}>
+                      {reasonsData.summary}
+                    </div>
+                  </div>
+
+                  {/* Right Risk Badge */}
+                  <div className="health-log-badge-box">
+                    <span className={`health-risk-badge ${riskMeta.badgeClass}`}>
+                      <riskMeta.Icon size={13} strokeWidth={2.5} />
+                      <span>{riskMeta.label}</span>
+                    </span>
+                  </div>
+
+                  {/* Right Chevron Arrow */}
+                  <div className="health-log-arrow-box">
+                    <ChevronRight size={18} className="health-log-arrow" />
+                  </div>
+
+                  {/* Mobile-Only Stacking Structure */}
+                  <div className="health-log-mobile-container">
+                    <div className="health-log-mobile-header">
+                      <div
+                        className="health-log-icon-box"
+                        style={{
+                          padding: 0,
+                          background: 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <HealthScanThumbnail
+                          record={r}
+                          size={38}
+                          fallbackIcon={<Stethoscope size={16} />}
+                          onClick={(url, rec) => {
+                            setScanLightboxUrl(url);
+                            setScanLightboxRecord(rec);
+                          }}
+                        />
+                      </div>
+                      <div className="health-log-mobile-title-wrap">
+                        <span className="health-log-animal-name" title={anName}>{anName}</span>
+                        <div className="health-log-mobile-meta">
+                          {tag && <span className="health-log-tag-badge">{tag}</span>}
+                          <span className="health-log-date-badge">• {formatDate(r.record_date)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="health-log-symptoms health-log-mobile-symptoms" title={reasonsData.items.join(' • ')}>
+                      {reasonsData.summary}
+                    </div>
+
+                    <div className="health-log-mobile-footer">
+                      <span className={`health-risk-badge ${riskMeta.badgeClass}`}>
+                        <riskMeta.Icon size={12} strokeWidth={2.5} />
+                        <span>{riskMeta.label}</span>
+                      </span>
+                      <div className="health-log-arrow-box">
+                        <ChevronRight size={16} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ── 8. CAMERA-FIRST HEALTH CHECK SCANNER MODAL ── */}
+      <CameraFirstHealthModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        farmAnimals={farmData.animals}
+        inventory={farmData.inventory}
+        currentUserId={user?.id}
+        isSuperAdmin={isSuperAdmin}
+        preselectedAnimalId={selectedAnimalId}
+        onSuccess={() => {
+          farmData.refresh();
+        }}
+      />
+
+
+      
+      {/* ── 7.1 HEALTH ASSESSMENT LOG DETAILS MODAL ── */}
+      <Modal
+        open={detailModalOpen && selectedRecordForDetail !== null}
+        onClose={() => {
+          setDetailModalOpen(false);
+          setSelectedRecordForDetail(null);
+        }}
+        size="lg"
+      >
+        <ModalHeader
+          title="Mga Detalye ng Health Record"
+          onClose={() => {
+            setDetailModalOpen(false);
+            setSelectedRecordForDetail(null);
+          }}
+        />
+        <ModalBody>
+          {selectedRecordForDetail && (() => {
+            const r = selectedRecordForDetail;
+            const an = farmData.animals.find((a) => a.id === r.animal_id);
+            const riskMeta = getRecordRiskMeta(r);
+            const reasonsData = formatHealthReasons(r.reasons, 12);
+            const conditionsData = formatHealthReasons(r.detected_conditions, 12);
+
+            return (
+              <div className="detail-modal-flow">
+                {/* 0. Saved Animal Health Scan Image (Requirements 10 & 12) */}
+                <HealthScanDetailImageCard
+                  record={r}
+                  animal={an ?? null}
+                  onOpenLightbox={(url) => {
+                    setScanLightboxRecord(r);
+                    setScanLightboxUrl(url);
+                  }}
+                />
+
+                {/* 1. Animal Information */}
+                <div className="detail-card">
+                  <div className="detail-card-head">
+                    <PawPrint size={16} color="var(--primary)" />
+                    <span>Impormasyon ng {an?.species === 'Sheep' ? 'Tupa' : 'Kambing'}</span>
+                  </div>
+                  <div className="detail-grid-2x2">
+                    <div className="detail-field">
+                      <span className="detail-field-lbl">Pangalan</span>
+                      <span className="detail-field-val font-bold">{an?.name || 'Walang Pangalan'}</span>
+                    </div>
+                    <div className="detail-field">
+                      <span className="detail-field-lbl">Tag ID</span>
+                      <span className="detail-tag-badge">{an?.tag_id || 'N/A'}</span>
+                    </div>
+                    <div className="detail-field">
+                      <span className="detail-field-lbl">Species at Lahi</span>
+                      <span className="detail-field-val">{an?.species === 'Sheep' ? 'Tupa' : 'Kambing'} • {an?.breed || 'Standard'}</span>
+                    </div>
+                    <div className="detail-field">
+                      <span className="detail-field-lbl">Petsa ng Pagtala</span>
+                      <span className="detail-field-val">{formatDate(r.record_date)}</span>
+                    </div>
+                    {r.scan_at && (
+                      <div className="detail-field">
+                        <span className="detail-field-lbl">Oras ng Health Check</span>
+                        <span className="detail-field-val">
+                          {new Intl.DateTimeFormat('fil-PH', { dateStyle: 'medium', timeStyle: 'short', timeZone: r.scan_timezone || 'Asia/Manila' }).format(new Date(r.scan_at))} (PHT)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Health Assessment Overview */}
+                <div className="detail-card">
+                  <div className="detail-card-head">
+                    <Activity size={16} color="var(--primary)" />
+                    <span>Pagsusuri sa Kalusugan</span>
+                  </div>
+                  <div className="detail-assessment-banner">
+                    <span className={`health-risk-badge ${riskMeta.badgeClass} detail-lg-badge`}>
+                      <riskMeta.Icon size={15} strokeWidth={2.5} />
+                      <span>{riskMeta.label}</span>
+                    </span>
+                    <div className="detail-assessment-condition">
+                      {r.detected_conditions || (riskMeta.key === 'low' ? 'Maayos ang Kalagayan' : 'May Paalala sa Kalusugan')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Detected Factors & Vitals */}
+                <div className="detail-card">
+                  <div className="detail-card-head">
+                    <Stethoscope size={16} color="var(--primary)" />
+                    <span>Mga Nakitang Indikasyon at Obserbasyon</span>
+                  </div>
+
+                  {/* Vitals summary */}
+                  <div className="detail-vitals-row">
+                    {r.heart_rate !== undefined && r.heart_rate !== null && (
+                      <span className="detail-vital-chip vital-ok">
+                        <Activity size={13} />
+                        <span>Heart Rate: {r.heart_rate} bpm</span>
+                      </span>
+                    )}
+                    {r.appetite && (
+                      <span className={`detail-vital-chip ${r.appetite === 'Normal' ? 'vital-ok' : 'vital-warn'}`}>
+                        <span>Gana: {r.appetite === 'Normal' ? 'Normal / Magana' : r.appetite === 'Reduced' ? 'Mahina' : 'Walang Gana'}</span>
+                      </span>
+                    )}
+                    {r.activity_level && (
+                      <span className={`detail-vital-chip ${r.activity_level === 'Normal' ? 'vital-ok' : 'vital-warn'}`}>
+                        <span>Sigla: {r.activity_level === 'Normal' ? 'Aktibo' : r.activity_level === 'Low' ? 'Matamlay' : 'Lethargic'}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Clean bulleted factor list */}
+                  <ul className="detail-factor-bullets">
+                    {reasonsData.items.map((item, idx) => (
+                      <li key={idx} className="detail-factor-bullet">
+                        {riskMeta.key === 'low' ? (
+                          <CheckCircle2 size={15} color="#16A34A" className="detail-bullet-icon" />
+                        ) : (
+                          <AlertTriangle size={15} color={riskMeta.color} className="detail-bullet-icon" />
+                        )}
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* 4. Recommendation & Actions */}
+                <div className="detail-card">
+                  <div className="detail-card-head">
+                    <Sparkles size={16} color="var(--primary)" />
+                    <span>Rekomendasyon sa Kalusugan</span>
+                  </div>
+                  <p className="detail-rec-intro">
+                    {r.recommendation || (riskMeta.key === 'low'
+                      ? 'Ipagpatuloy ang regular na pag-monitor. Walang kinakailangang agarang gamutan.'
+                      : 'Bantayan nang maigi ang alaga. Maglagay ng regular na pisikal na check at ibukod kung lumala.')}
+                  </p>
+                  <div className="detail-action-steps">
+                    <div className="detail-action-steps-title">Mga Mungkahing Hakbang:</div>
+                    <ul className="detail-action-list">
+                      {riskMeta.key === 'low' ? (
+                        <>
+                          <li>Ipagpatuloy ang regular na monitoring schedule</li>
+                          <li>Siguraduhing may malinis na inuming tubig at sapat na pakain</li>
+                          <li>Panatilihin ang routine na pagbabakuna at pagpurga</li>
+                        </>
+                      ) : (
+                        <>
+                          <li>Kumuha ng temperatura 2 beses sa isang araw</li>
+                          <li>Suriin ang kulay ng mata at gums (FAMACHA check)</li>
+                          <li>Obserbahan ang gana sa pagkain at inuming tubig sa loob ng 24 oras</li>
+                          <li>Ihiwalay sa kawan kung may hinalang nakahahawang ubo o sugat</li>
+                          <li>Kumonsulta sa lisensyadong beterinaryo kung hindi bumuti ang lagay</li>
+                        </>
+                      )}
+                    </ul>
+                  </div>
+                </div>
+
+                {/* 5. Next Recommended Check */}
+                <div className="detail-next-check-box">
+                  <div className="detail-next-check-left">
+                    <Calendar size={18} color="var(--primary)" />
+                    <div>
+                      <div className="detail-next-check-lbl">Susunod na Inirerekomendang Health Check</div>
+                      <div className="detail-next-check-val">{riskMeta.nextCheck}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 6. Medical Disclaimer */}
+                <div className="detail-disclaimer-box">
+                  <Info size={14} color="var(--text-secondary)" />
+                  <span>Paunawa: AI-assisted assessment lamang. Hindi nito pinapalitan ang lisensyadong beterinaryo.</span>
+                </div>
+              </div>
+            );
+          })()}
+        </ModalBody>
+        <ModalFooter>
+          <div className="detail-modal-footer-row">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ color: '#EF4444', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              onClick={() => {
+                if (selectedRecordForDetail) {
+                  setConfirmDelete(selectedRecordForDetail);
+                  setDetailModalOpen(false);
+                }
+              }}
+            >
+              <Trash2 size={15} />
+              <span>Burahin ang Record</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setDetailModalOpen(false);
+                setSelectedRecordForDetail(null);
+              }}
+            >
+              Isara
+            </button>
+          </div>
+        </ModalFooter>
+      </Modal>
+
+      {/* ── CONFIRM DELETE DIALOG ── */}
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="Burahin ang Health Record"
+        message="Sigurado ka bang nais mong burahin ang health record na ito? Hindi na ito maibabalik kapag nabura."
+        confirmLabel="Oo, Burahin"
+        cancelLabel="Huwag Muna"
+        danger
+        onConfirm={handleDeleteRecord}
+        onCancel={() => setConfirmDelete(null)}
+      />
+
+      {/* ── ADMINISTER TREATMENT & MEDICATION MODAL ── */}
+      <MedicationTreatmentModal
+        open={treatmentModalOpen}
+        onClose={() => setTreatmentModalOpen(false)}
+        animals={activeAnimals}
+        onSuccess={() => {
+          farmData.refresh();
+        }}
+      />
+
+      {/* ── 9. HEALTH SCAN LIGHTBOX MODAL (Requirement 12) ── */}
+      <HealthScanLightboxModal
+        open={Boolean(scanLightboxUrl)}
+        onClose={() => {
+          setScanLightboxUrl(null);
+          setScanLightboxRecord(null);
+        }}
+        record={scanLightboxRecord}
+        animal={
+          scanLightboxRecord
+            ? farmData.animals.find((a) => a.id === scanLightboxRecord.animal_id) ?? null
+            : null
+        }
+        imageUrl={scanLightboxUrl}
+      />
+
+        </>
+      )}
+      {/* ── HEALTH CASE MODAL ── */}
+      <HealthCaseModal
+        isOpen={healthCaseModalOpen}
+        onClose={() => {
+          setHealthCaseModalOpen(false);
+          setSelectedAnimalForSuite(undefined);
+        }}
+        preselectedAnimalId={selectedAnimalForSuite}
+        onCaseCreated={() => farmData.refresh()}
+      />
+
+      {/* ── TREATMENT MANAGEMENT MODAL ── */}
+      <TreatmentManagementModal
+        isOpen={treatmentManagementModalOpen}
+        onClose={() => {
+          setTreatmentManagementModalOpen(false);
+          setSelectedAnimalForSuite(undefined);
+        }}
+        preselectedAnimalId={selectedAnimalForSuite}
+        onTreatmentSaved={() => farmData.refresh()}
+      />
+
+      {/* ── DEWORMING MODAL ── */}
+      <DewormingModal
+        isOpen={dewormingModalOpen}
+        onClose={() => {
+          setDewormingModalOpen(false);
+          setSelectedAnimalForSuite(undefined);
+        }}
+        preselectedAnimalId={selectedAnimalForSuite}
+        onDewormingSaved={() => farmData.refresh()}
+      />
+
+
+
+      {/* ── EMBEDDED STYLES FOR RESPONSIVENESS & LIQUID GLASS UI ── */}
+      <style>{`
+        .health-page-container {
+          max-width: 1200px;
+          margin: 0 auto;
+          padding-bottom: 40px;
+          overflow-x: hidden;
+        }
+
+        /* 1. Header */
+        .health-page-header {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 10px;
+        }
+        .health-header-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .health-icon-badge {
+          width: 44px;
+          height: 44px;
+          border-radius: 12px;
+          background: rgba(35, 139, 69, 0.12);
+          border: 1px solid rgba(35, 139, 69, 0.22);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        [data-theme="dark"] .health-icon-badge {
+          background: rgba(35, 139, 69, 0.22);
+          border-color: rgba(129, 199, 132, 0.30);
+        }
+        .health-page-title {
+          font-size: 24px;
+          font-weight: 900;
+          margin: 0;
+          color: var(--text);
+          letter-spacing: -0.02em;
+        }
+        .health-page-subtitle {
+          color: var(--text-secondary);
+          font-size: 13px;
+          margin: 2px 0 0;
+        }
+
+        /* 2. Primary AI Health Scanner CTA */
+        .health-primary-cta-container {
+          width: 100%;
+          margin-bottom: 14px;
+        }
+        .health-primary-scanner-btn {
+          height: 44px;
+          min-height: 44px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          padding: 0 20px;
+          background: #238B45;
+          color: #FFFFFF;
+          border: 1px solid #1E7E34;
+          border-radius: 12px;
+          font-size: 14px;
+          font-weight: 700;
+          cursor: pointer;
+          box-shadow: 0 2px 8px rgba(35, 139, 69, 0.20);
+          transition: all 0.2s ease;
+          user-select: none;
+          box-sizing: border-box;
+          text-decoration: none;
+        }
+        .health-primary-scanner-btn:hover {
+          background: #1C7238;
+          border-color: #175B2D;
+          transform: translateY(-1px);
+          box-shadow: 0 4px 12px rgba(35, 139, 69, 0.26);
+        }
+        .health-primary-scanner-btn:active {
+          transform: translateY(0);
+          background: #175B2D;
+        }
+        .health-primary-scanner-btn .scanner-arrow-icon {
+          margin-left: 2px;
+          transition: transform 0.2s ease;
+        }
+        .health-primary-scanner-btn:hover .scanner-arrow-icon {
+          transform: translateX(3px);
+        }
+        [data-theme="dark"] .health-primary-scanner-btn {
+          background: #238B45;
+          border-color: #2E9E55;
+          color: #FFFFFF;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+        }
+        [data-theme="dark"] .health-primary-scanner-btn:hover {
+          background: #2E9E55;
+        }
+
+        @media (min-width: 769px) {
+          .health-primary-cta-container {
+            display: flex;
+            justify-content: flex-start;
+            margin-bottom: 14px;
+          }
+          .health-primary-scanner-btn {
+            width: auto;
+            min-width: 250px;
+            padding: 0 24px;
+          }
+          .health-secondary-btn {
+            width: auto;
+            min-width: 220px;
+          }
+        }
+
+        /* 3. AI Health Monitoring Feature Card */
+        .prediction-hero-banner {
+          background: linear-gradient(135deg, rgba(35, 139, 69, 0.08) 0%, rgba(35, 139, 69, 0.02) 100%);
+          border: 1px solid rgba(35, 139, 69, 0.22);
+          border-radius: 18px;
+          padding: 20px 24px;
+          margin-bottom: 16px;
+          position: relative;
+          overflow: hidden;
+          box-shadow: 0 4px 16px rgba(35, 139, 69, 0.04);
+        }
+        [data-theme="dark"] .prediction-hero-banner {
+          background: linear-gradient(135deg, rgba(35, 139, 69, 0.12) 0%, rgba(23, 35, 27, 0.6) 100%);
+          border-color: rgba(255, 255, 255, 0.12);
+          box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+        }
+        .hero-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          background: rgba(35, 139, 69, 0.12);
+          border: 1px solid rgba(35, 139, 69, 0.25);
+          border-radius: 999px;
+          padding: 3px 10px;
+          font-size: 11px;
+          font-weight: 800;
+          color: #238B45;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          margin-bottom: 8px;
+        }
+        [data-theme="dark"] .hero-badge {
+          background: rgba(35, 139, 69, 0.25);
+          border-color: rgba(129, 199, 132, 0.35);
+          color: #81C784;
+        }
+        .hero-banner-title {
+          font-size: 18px;
+          font-weight: 800;
+          margin: 0 0 6px;
+          color: var(--text);
+          letter-spacing: -0.01em;
+        }
+        .hero-banner-desc {
+          font-size: 13px;
+          color: var(--text-secondary);
+          max-width: 680px;
+          line-height: 1.5;
+          margin: 0 0 14px;
+        }
+        .hero-banner-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+
+        /* 4. Secondary Action Button (Outline) */
+        .health-secondary-btn {
+          height: 42px;
+          min-height: 42px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          padding: 0 16px;
+          background: rgba(255, 255, 255, 0.90);
+          color: var(--text-primary, #174B2A);
+          border: 1px solid rgba(35, 139, 69, 0.30);
+          border-radius: 12px;
+          font-size: 13.5px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.2s ease;
+          user-select: none;
+          box-sizing: border-box;
+        }
+        .health-secondary-btn:hover {
+          background: rgba(35, 139, 69, 0.08);
+          border-color: rgba(35, 139, 69, 0.50);
+          color: #1F7339;
+        }
+        .health-secondary-btn:active {
+          background: rgba(35, 139, 69, 0.14);
+        }
+        [data-theme="dark"] .health-secondary-btn {
+          background: rgba(26, 40, 31, 0.75);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          color: #F3F7F4;
+        }
+        [data-theme="dark"] .health-secondary-btn:hover {
+          background: rgba(35, 139, 69, 0.22);
+          border-color: rgba(129, 199, 132, 0.45);
+          color: #81C784;
+        }
+
+        /* Priority Animal Check Button */
+        .priority-animal-check-btn {
+          height: 36px;
+          min-height: 36px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          padding: 0 14px;
+          background: #238B45;
+          color: #FFFFFF;
+          border: none;
+          border-radius: 10px;
+          font-size: 12.5px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.2s ease;
+          box-sizing: border-box;
+        }
+        .priority-animal-check-btn:hover {
+          background: #1C7238;
+        }
+
+        /* 3. Summary Metric Cards */
+        .health-summary-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 14px;
+          margin-bottom: 24px;
+        }
+        .health-stat-card {
+          border-radius: 20px;
+          padding: 16px 20px;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          box-shadow: var(--shadow-sm, 0 4px 18px rgba(23, 107, 53, 0.05));
+          transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .health-stat-card:hover {
+          transform: translateY(-2px);
+          box-shadow: var(--shadow-hover, 0 8px 24px rgba(23, 107, 53, 0.08));
+        }
+        .med-needed-card {
+          background: rgba(239, 68, 68, 0.08);
+          border: 1px solid rgba(239, 68, 68, 0.35);
+        }
+        .high-risk-card {
+          background: rgba(234, 88, 12, 0.08);
+          border: 1px solid rgba(234, 88, 12, 0.35);
+        }
+        .mod-risk-card {
+          background: rgba(245, 158, 11, 0.08);
+          border: 1px solid rgba(245, 158, 11, 0.35);
+        }
+        .low-risk-card {
+          background: rgba(35, 139, 69, 0.08);
+          border: 1px solid rgba(35, 139, 69, 0.28);
+        }
+        .stat-card-active {
+          box-shadow: 0 0 0 2px #238B45, 0 8px 24px rgba(35, 139, 69, 0.18) !important;
+        }
+        .stat-card-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+        }
+        .stat-label {
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--text-secondary);
+        }
+        .med-needed-label { color: #DC2626; font-weight: 800; }
+        .high-risk-label { color: #EA580C; font-weight: 800; }
+        .mod-risk-label { color: #D97706; font-weight: 800; }
+        .low-risk-label { color: #16A34A; font-weight: 800; }
+        .stat-value {
+          font-size: 26px;
+          font-weight: 900;
+          margin-top: 6px;
+          color: var(--text-primary);
+          letter-spacing: -0.02em;
+        }
+        .med-needed-value { color: #DC2626; }
+        .high-risk-value { color: #EA580C; }
+        .mod-risk-value { color: #D97706; }
+        .low-risk-value { color: #16A34A; }
+        .stat-subtext {
+          font-size: 11.5px;
+          color: var(--text-secondary);
+          margin-top: 2px;
+          font-weight: 500;
+        }
+        .med-needed-subtext { color: #EF4444; }
+        .high-risk-subtext { color: #EA580C; }
+        .mod-risk-subtext { color: #D97706; }
+        .low-risk-subtext { color: #16A34A; }
+
+        /* 4. Priority Alerts */
+        .priority-alerts-section {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 18px;
+          padding: 20px 24px;
+          margin-bottom: 24px;
+        }
+        .section-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 12px;
+          margin-bottom: 16px;
+        }
+        .section-title-group {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .section-title {
+          font-size: 17px;
+          font-weight: 800;
+          margin: 0;
+          color: var(--text);
+        }
+        .priority-empty-state {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+          background: rgba(22, 163, 74, 0.08);
+          border: 1px solid rgba(22, 163, 74, 0.25);
+          border-radius: 14px;
+          padding: 16px 20px;
+        }
+        .priority-animals-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+          gap: 12px;
+        }
+        .priority-animal-card {
+          border-radius: 14px;
+          padding: 14px 16px;
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .card-high {
+          border-color: rgba(239, 68, 68, 0.4);
+          background: rgba(239, 68, 68, 0.04);
+        }
+        .card-mod {
+          border-color: rgba(245, 158, 11, 0.4);
+          background: rgba(245, 158, 11, 0.04);
+        }
+        .card-top-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 8px;
+        }
+        .animal-title-row {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .animal-name {
+          font-weight: 800;
+          font-size: 15px;
+          color: var(--text);
+        }
+        .animal-tag {
+          font-size: 11px;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          padding: 1px 6px;
+          border-radius: 4px;
+          color: var(--text-secondary);
+        }
+        .species-badge {
+          font-size: 11px;
+          background: rgba(255, 122, 24, 0.12);
+          border: 1px solid rgba(255, 122, 24, 0.3);
+          color: var(--accent-orange);
+          padding: 1px 6px;
+          border-radius: 4px;
+          font-weight: 600;
+        }
+        .condition-text {
+          font-size: 12px;
+          color: var(--text-secondary);
+          margin-top: 3px;
+        }
+        .risk-badge-group {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 4px;
+        }
+        .risk-pill {
+          font-size: 11px;
+          font-weight: 800;
+          padding: 2px 8px;
+          border-radius: 12px;
+          white-space: nowrap;
+        }
+        .risk-pill-high {
+          background: #FEE2E2;
+          color: #DC2626;
+        }
+        .risk-pill-mod {
+          background: #FEF3C7;
+          color: #D97706;
+        }
+        .jump-badge {
+          font-size: 10px;
+          font-weight: 700;
+          color: #DC2626;
+          background: rgba(239, 68, 68, 0.15);
+          padding: 1px 5px;
+          border-radius: 4px;
+        }
+        .vitals-row {
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 6px;
+          font-size: 11px;
+          color: var(--text-secondary);
+          background: var(--surface);
+          border: 1px solid var(--border-light);
+          padding: 8px 10px;
+          border-radius: 8px;
+        }
+        .vital-item {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .card-action-row {
+          display: flex;
+          justify-content: flex-end;
+        }
+
+        /* 5. Health Trends */
+        .health-trends-section {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 18px;
+          padding: 20px 24px;
+          margin-bottom: 24px;
+        }
+        .trend-range-tabs {
+          display: flex;
+          gap: 6px;
+          background: var(--surface-sunken);
+          padding: 3px;
+          border-radius: 10px;
+          border: 1px solid var(--border);
+        }
+        .trend-tab {
+          background: none;
+          border: none;
+          padding: 4px 12px;
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+          border-radius: 7px;
+          cursor: pointer;
+          transition: all 0.15s;
+        }
+        .trend-tab-active {
+          background: var(--primary);
+          color: #fff;
+          font-weight: 700;
+        }
+        .trends-empty-state {
+          text-align: center;
+          padding: 36px 16px;
+          color: var(--text-secondary);
+        }
+        .trends-metrics-container {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        .trend-stat-row {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 10px;
+        }
+        .trend-stat-box {
+          background: var(--surface-sunken);
+          border: 1px solid var(--border-light);
+          border-radius: 12px;
+          padding: 12px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .trend-box-label {
+          font-size: 11px;
+          color: var(--text-secondary);
+          font-weight: 600;
+        }
+        .trend-box-val {
+          font-size: 20px;
+          font-weight: 900;
+          color: var(--text);
+        }
+        .trend-bar-wrapper {
+          background: var(--surface-sunken);
+          border: 1px solid var(--border-light);
+          border-radius: 12px;
+          padding: 14px 16px;
+        }
+        .trend-bar-title {
+          font-size: 12px;
+          font-weight: 700;
+          color: var(--text-secondary);
+          margin-bottom: 8px;
+        }
+        .trend-bar-track {
+          display: flex;
+          height: 12px;
+          border-radius: 6px;
+          overflow: hidden;
+          background: rgba(0,0,0,0.1);
+        }
+        .trend-bar-segment {
+          height: 100%;
+          transition: width 0.3s ease;
+        }
+        .segment-high { background: #EF4444; }
+        .segment-mod { background: #F59E0B; }
+        .segment-low { background: #16A34A; }
+        .trend-bar-legend {
+          display: flex;
+          gap: 16px;
+          margin-top: 10px;
+          font-size: 11px;
+          color: var(--text-secondary);
+        }
+        .legend-item {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .legend-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+        }
+        .dot-high { background: #EF4444; }
+        .dot-mod { background: #F59E0B; }
+        .dot-low { background: #16A34A; }
+
+        /* 6. Quick Actions */
+        .quick-actions-section {
+          margin-bottom: 24px;
+        }
+        .quick-actions-grid {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 14px;
+        }
+        .action-card {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 16px;
+          padding: 18px 16px;
+          cursor: pointer;
+          position: relative;
+          transition: all 0.2s ease;
+          display: flex;
+          flex-direction: column;
+        }
+        .action-card:hover {
+          transform: translateY(-2px);
+          border-color: #238B45;
+          box-shadow: 0 8px 24px rgba(35, 139, 69, 0.15);
+        }
+        .action-card-icon {
+          width: 42px;
+          height: 42px;
+          border-radius: 12px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          margin-bottom: 12px;
+          background: #EAF6ED;
+        }
+        .icon-purple, .icon-orange, .icon-blue, .icon-green { background: #EAF6ED; color: #238B45; }
+        .action-card-title {
+          font-size: 14px;
+          font-weight: 800;
+          color: var(--text);
+          margin-bottom: 4px;
+        }
+        .action-card-desc {
+          font-size: 11px;
+          color: var(--text-secondary);
+          line-height: 1.4;
+        }
+        .action-card-arrow {
+          position: absolute;
+          top: 16px;
+          right: 16px;
+          color: var(--text-secondary);
+          opacity: 0.6;
+        }
+
+        /* 7. History & Assessment Logs */
+        .health-history-section {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 18px;
+          padding: 22px 24px;
+          margin-bottom: 24px;
+          box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.04);
+        }
+        .history-section-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 12px;
+          margin-bottom: 18px;
+        }
+        .history-title-group {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .history-count-badge {
+          font-size: 11.5px;
+          font-weight: 800;
+          padding: 4px 12px;
+          border-radius: 20px;
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          color: var(--text-secondary);
+          letter-spacing: 0.5px;
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .history-filter-bar {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 18px;
+          width: 100%;
+          flex-wrap: wrap;
+        }
+        .search-input-wrapper {
+          position: relative;
+          flex: 1;
+          min-width: 240px;
+        }
+        .search-icon {
+          position: absolute;
+          left: 12px;
+          top: 50%;
+          transform: translateY(-50%);
+          pointer-events: none;
+        }
+        .search-input {
+          padding-left: 36px;
+          padding-right: 12px;
+          width: 100%;
+          height: 40px;
+          border-radius: 10px;
+          font-size: 13.5px;
+          box-sizing: border-box;
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          color: var(--text);
+        }
+        .filter-selects-row {
+          display: flex;
+          gap: 10px;
+          flex-shrink: 0;
+        }
+        .select-input {
+          height: 40px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 600;
+          padding: 0 12px;
+          min-width: 160px;
+          box-sizing: border-box;
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          color: var(--text);
+        }
+        .records-empty-state {
+          text-align: center;
+          padding: 48px 20px;
+        }
+        .records-list {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+
+        /* Health Log Card - Desktop Grid Layout */
+        .health-log-card {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr) auto auto;
+          align-items: center;
+          gap: 16px;
+          padding: 13px 18px;
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          border-radius: 14px;
+          cursor: pointer;
+          transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+          min-height: 64px;
+          box-sizing: border-box;
+          position: relative;
+          overflow: hidden;
+        }
+        .health-log-card:hover {
+          background: var(--surface);
+          border-color: var(--primary);
+          transform: translateY(-1px);
+          box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.08);
+        }
+        .health-log-card:focus-visible {
+          outline: 2px solid var(--primary);
+          outline-offset: 2px;
+        }
+
+        /* Border Accents by Risk */
+        .record-card-critical { border-left: 4px solid #EF4444; }
+        .record-card-high { border-left: 4px solid #F97316; }
+        .record-card-mod { border-left: 4px solid #F59E0B; }
+        .record-card-low { border-left: 4px solid #16A34A; }
+
+        .health-log-icon-box {
+          width: 38px;
+          height: 38px;
+          border-radius: 10px;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: var(--primary);
+          flex-shrink: 0;
+        }
+        .health-log-main {
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+          min-width: 0; /* Prevents overflow in CSS grid */
+        }
+        .health-log-header-line {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: nowrap;
+          min-width: 0;
+        }
+        .health-log-animal-name {
+          font-weight: 800;
+          font-size: 14.5px;
+          color: var(--text);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 220px;
+        }
+        .health-log-tag-badge {
+          font-size: 11.5px;
+          font-weight: 600;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          padding: 1px 7px;
+          border-radius: 6px;
+          color: var(--text-secondary);
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .health-log-date-badge {
+          font-size: 12px;
+          color: var(--text-secondary);
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .health-log-symptoms {
+          font-size: 12.5px;
+          color: var(--text-secondary);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          line-height: 1.4;
+          overflow-wrap: anywhere;
+          word-break: break-word;
+        }
+
+        /* Right Risk Badge */
+        .health-log-badge-box {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+        }
+        .health-risk-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          font-size: 12px;
+          font-weight: 700;
+          padding: 4px 11px;
+          border-radius: 20px;
+          white-space: nowrap;
+          flex-shrink: 0;
+          box-sizing: border-box;
+        }
+        .risk-badge-critical {
+          background: rgba(239, 68, 68, 0.12);
+          border: 1px solid rgba(239, 68, 68, 0.3);
+          color: #DC2626;
+        }
+        .risk-badge-high {
+          background: rgba(249, 115, 22, 0.12);
+          border: 1px solid rgba(249, 115, 22, 0.3);
+          color: #EA580C;
+        }
+        .risk-badge-mod {
+          background: rgba(245, 158, 11, 0.12);
+          border: 1px solid rgba(245, 158, 11, 0.3);
+          color: #D97706;
+        }
+        .risk-badge-low {
+          background: rgba(22, 163, 74, 0.12);
+          border: 1px solid rgba(22, 163, 74, 0.3);
+          color: #16A34A;
+        }
+        .detail-lg-badge {
+          font-size: 13.5px;
+          padding: 6px 14px;
+        }
+
+        .health-log-arrow-box {
+          display: flex;
+          align-items: center;
+          color: var(--text-secondary);
+          opacity: 0.6;
+          flex-shrink: 0;
+        }
+        .health-log-card:hover .health-log-arrow-box {
+          color: var(--primary);
+          opacity: 1;
+          transform: translateX(2px);
+        }
+        .health-log-mobile-container {
+          display: none;
+        }
+
+        /* Detail Modal Styles */
+        .detail-modal-flow {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .detail-card {
+          background: var(--surface-sunken);
+          border: 1px solid var(--border);
+          border-radius: 12px;
+          padding: 14px 16px;
+        }
+        .detail-card-head {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+          font-weight: 800;
+          color: var(--text-secondary);
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          margin-bottom: 10px;
+        }
+        .detail-grid-2x2 {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+        }
+        .detail-field {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          min-width: 0;
+        }
+        .detail-field-lbl {
+          font-size: 11px;
+          color: var(--text-secondary);
+        }
+        .detail-field-val {
+          font-size: 13.5px;
+          color: var(--text);
+          overflow-wrap: anywhere;
+        }
+        .detail-assessment-banner {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+          flex-wrap: wrap;
+        }
+        .detail-assessment-condition {
+          font-size: 13.5px;
+          font-weight: 600;
+          color: var(--text);
+          flex: 1;
+          min-width: 180px;
+        }
+        .detail-vitals-row {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-bottom: 10px;
+        }
+        .detail-vital-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 3px 9px;
+          border-radius: 6px;
+          font-size: 11.5px;
+          font-weight: 600;
+        }
+        .vital-ok {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          color: var(--text);
+        }
+        .vital-warn {
+          background: rgba(239, 68, 68, 0.1);
+          border: 1px solid rgba(239, 68, 68, 0.25);
+          color: #EF4444;
+        }
+        .detail-factor-bullets {
+          list-style: none;
+          padding: 0;
+          margin: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .detail-factor-bullet {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          font-size: 13px;
+          color: var(--text);
+          line-height: 1.4;
+        }
+        .detail-bullet-icon {
+          flex-shrink: 0;
+          margin-top: 2px;
+        }
+        .detail-rec-intro {
+          font-size: 13px;
+          color: var(--text);
+          line-height: 1.5;
+          margin: 0 0 10px 0;
+        }
+        .detail-action-steps {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          padding: 10px 14px;
+        }
+        .detail-action-steps-title {
+          font-size: 11.5px;
+          font-weight: 700;
+          color: var(--primary);
+          margin-bottom: 6px;
+        }
+        .detail-action-list {
+          margin: 0;
+          padding-left: 18px;
+          font-size: 12.5px;
+          color: var(--text);
+          line-height: 1.5;
+        }
+        .detail-next-check-box {
+          background: #EAF6ED;
+          border: 1px solid rgba(35, 139, 69, 0.25);
+          border-radius: 12px;
+          padding: 12px 16px;
+        }
+        .detail-next-check-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .detail-next-check-lbl {
+          font-size: 11px;
+          color: var(--text-secondary);
+        }
+        .detail-next-check-val {
+          font-size: 14px;
+          font-weight: 700;
+          color: #176B35;
+        }
+        .detail-disclaimer-box {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 11.5px;
+          color: var(--text-secondary);
+          font-style: italic;
+          padding: 6px 8px;
+        }
+        .detail-modal-footer-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          width: 100%;
+        }
+
+        /* Modal Internals */
+        .modal-inner-flow {
+          display: flex;
+          flex-direction: column;
+          gap: 20px;
+        }
+        .modal-step-label {
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--text);
+          display: block;
+          margin-bottom: 6px;
+        }
+        .modal-animal-select-wrapper {
+          position: relative;
+          width: 100%;
+        }
+        .modal-animal-select {
+          width: 100%;
+          min-height: 44px;
+          height: 44px;
+          padding: 0 42px 0 14px;
+          font-size: 14px;
+          font-weight: 600;
+          font-family: inherit;
+          border-radius: 12px;
+          outline: none;
+          appearance: none;
+          -webkit-appearance: none;
+          -moz-appearance: none;
+          cursor: pointer;
+          transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+          background-color: var(--color-surface-solid, #FFFFFF);
+          color: var(--color-text-primary, #174B2A);
+          -webkit-text-fill-color: var(--color-text-primary, #174B2A);
+          border: 1.5px solid var(--color-border, rgba(35, 139, 69, 0.22));
+          box-sizing: border-box;
+          color-scheme: light;
+        }
+        .modal-animal-select:hover:not(:disabled) {
+          border-color: var(--color-primary, #238B45);
+        }
+        .modal-animal-select:focus {
+          border-color: var(--color-primary, #238B45) !important;
+          box-shadow: 0 0 0 3.5px rgba(35, 139, 69, 0.18) !important;
+        }
+        .modal-animal-select:disabled {
+          cursor: not-allowed;
+          background-color: #F4F6F4;
+          color: #8C9B91;
+          -webkit-text-fill-color: #8C9B91;
+          border-color: rgba(35, 139, 69, 0.12);
+          opacity: 0.85;
+        }
+        [data-theme="dark"] .modal-animal-select {
+          background-color: #17231B;
+          color: #F3F7F4;
+          -webkit-text-fill-color: #F3F7F4;
+          border: 1.5px solid rgba(67, 160, 71, 0.35);
+          color-scheme: dark;
+        }
+        [data-theme="dark"] .modal-animal-select:hover:not(:disabled) {
+          border-color: #43A047;
+        }
+        [data-theme="dark"] .modal-animal-select:focus {
+          border-color: #43A047 !important;
+          box-shadow: 0 0 0 3.5px rgba(67, 160, 71, 0.28) !important;
+        }
+        [data-theme="dark"] .modal-animal-select:disabled {
+          background-color: #141C16;
+          color: #6C7D70;
+          -webkit-text-fill-color: #6C7D70;
+          border-color: rgba(255, 255, 255, 0.10);
+        }
+        .modal-animal-select option {
+          background-color: #FFFFFF !important;
+          color: #174B2A !important;
+          font-size: 14px;
+          padding: 8px 12px;
+        }
+        [data-theme="dark"] .modal-animal-select option {
+          background-color: #17231B !important;
+          color: #F3F7F4 !important;
+          font-size: 14px;
+          padding: 8px 12px;
+        }
+        .modal-animal-select option:disabled {
+          color: #8C9B91 !important;
+          background-color: #F4F6F4 !important;
+        }
+        [data-theme="dark"] .modal-animal-select option:disabled {
+          color: #6C7D70 !important;
+          background-color: #141C16 !important;
+        }
+        .modal-animal-select-chevron {
+          position: absolute;
+          right: 14px;
+          top: 50%;
+          transform: translateY(-50%);
+          pointer-events: none;
+          color: #176B35;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          z-index: 1;
+        }
+        [data-theme="dark"] .modal-animal-select-chevron {
+          color: #81C784;
+        }
+        .modal-no-animals-notice {
+          margin-top: 8px;
+          padding: 10px 14px;
+          border-radius: 10px;
+          font-size: 12.5px;
+          line-height: 1.4;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+          background: #FEF3C7;
+          border: 1px solid rgba(245, 158, 11, 0.35);
+          color: #92400E;
+        }
+        [data-theme="dark"] .modal-no-animals-notice {
+          background: rgba(245, 158, 11, 0.12);
+          border-color: rgba(245, 158, 11, 0.30);
+          color: #FCD34D;
+        }
+        .modal-add-animal-link-btn {
+          background: none;
+          border: none;
+          color: inherit;
+          font-weight: 700;
+          font-size: 12px;
+          text-decoration: underline;
+          cursor: pointer;
+          padding: 0;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .modal-add-animal-link-btn:hover {
+          opacity: 0.85;
+        }
+        .modal-context-card {
+          background: rgba(35, 139, 69, 0.06);
+          border: 1px solid rgba(35, 139, 69, 0.25);
+          border-radius: 12px;
+          padding: 12px 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .context-card-title {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 12px;
+          font-weight: 700;
+          color: #176B35;
+        }
+        .context-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+          gap: 8px;
+          font-size: 12px;
+          color: var(--text);
+        }
+        .modal-observations-card {
+          background: var(--surface-sunken);
+          border-radius: 14px;
+          padding: 16px;
+          border: 1px solid var(--border);
+        }
+        .obs-field-label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+          display: block;
+          margin-bottom: 6px;
+        }
+        .temp-presets-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .temp-input {
+          width: 120px;
+          font-weight: 700;
+        }
+        .chip-buttons-row {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .symptoms-chips-wrap {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .symptom-chip {
+          padding: 6px 12px;
+          border-radius: 20px;
+          font-size: 12px;
+          font-weight: 500;
+          border: 1px solid var(--border);
+          background: var(--surface);
+          color: var(--text);
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          transition: all 0.15s;
+        }
+        .symptom-chip-active {
+          border-color: #238B45;
+          background: rgba(35, 139, 69, 0.15);
+          color: #238B45;
+          font-weight: 700;
+        }
+        .modal-camera-card {
+          background: var(--surface-sunken);
+          border-radius: 14px;
+          padding: 16px;
+          border: 1px solid var(--border);
+        }
+        .camera-header-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 10px;
+        }
+        .camera-header-title {
+          font-size: 13px;
+          font-weight: 800;
+          color: var(--text);
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .camera-action-buttons {
+          display: flex;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .camera-live-container {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          align-items: center;
+        }
+        .camera-video-wrapper {
+          position: relative;
+          width: 100%;
+          max-width: 400px;
+          border-radius: 12px;
+          overflow: hidden;
+          background: #000;
+        }
+        .camera-scanning-overlay {
+          position: absolute;
+          inset: 0;
+          background: rgba(0,0,0,0.6);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: #FFF;
+          font-weight: 700;
+          gap: 8px;
+          padding: 16px;
+          text-align: center;
+        }
+        .camera-error-banner {
+          color: #EF4444;
+          font-size: 12px;
+          margin-top: 8px;
+          background: #FEE2E2;
+          padding: 8px 12px;
+          border-radius: 8px;
+        }
+        .scan-result-card {
+          border-radius: 10px;
+          padding: 10px 14px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .result-success {
+          background: #EAF6ED;
+          border: 1px solid rgba(35, 139, 69, 0.3);
+        }
+        .result-error {
+          background: rgba(239, 68, 68, 0.08);
+          border: 1px solid rgba(239, 68, 68, 0.3);
+        }
+        .prediction-insufficient-card {
+          background: #FFFBEB;
+          border: 1px solid #FCD34D;
+          border-radius: 14px;
+          padding: 16px 20px;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .prediction-result-card {
+          border-radius: 14px;
+          padding: 18px 20px;
+        }
+        .result-high-risk {
+          background: rgba(239, 68, 68, 0.06);
+          border: 1.5px solid #EF4444;
+        }
+        .result-moderate-risk {
+          background: rgba(245, 158, 11, 0.06);
+          border: 1.5px solid #F59E0B;
+        }
+        .result-low-risk {
+          background: rgba(22, 163, 74, 0.06);
+          border: 1.5px solid #16A34A;
+        }
+        .result-header-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 10px;
+          margin-bottom: 12px;
+        }
+        .result-header-label {
+          font-size: 11px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          color: var(--text-secondary);
+        }
+        .result-score-line {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-top: 2px;
+        }
+        .result-score-text {
+          font-size: 18px;
+          font-weight: 900;
+        }
+        .score-high-risk { color: #EF4444; }
+        .score-moderate-risk { color: #F59E0B; }
+        .score-low-risk { color: #16A34A; }
+        .result-confidence {
+          font-size: 12px;
+          color: var(--text-secondary);
+        }
+        .result-vet-badge {
+          padding: 6px 12px;
+          border-radius: 10px;
+          font-size: 12px;
+          font-weight: 800;
+          background: var(--surface);
+          border: 1px solid var(--border);
+          color: var(--text);
+        }
+        .concern-item {
+          background: var(--surface);
+          border: 1px solid var(--border-light);
+          border-radius: 8px;
+          padding: 8px 12px;
+          font-size: 12px;
+        }
+        .indicator-badge {
+          font-size: 11px;
+          padding: 3px 8px;
+          border-radius: 6px;
+          font-weight: 600;
+          border: 1px solid var(--border-light);
+        }
+        .ind-critical {
+          background: #FEE2E2;
+          color: #DC2626;
+        }
+        .ind-warning {
+          background: #FEF3C7;
+          color: #D97706;
+        }
+        .ind-info {
+          background: var(--surface);
+          color: var(--text);
+        }
+        .rec-list {
+          margin: 0;
+          padding-left: 18px;
+          font-size: 12px;
+          color: var(--text);
+          line-height: 1.5;
+        }
+        .disclaimer-text {
+          font-size: 11px;
+          color: var(--text-secondary);
+          margin-top: 12px;
+          font-style: italic;
+          border-top: 1px solid var(--border-light);
+          padding-top: 8px;
+        }
+        .modal-actions-footer {
+          display: flex;
+          justify-content: flex-end;
+          gap: 10px;
+          margin-top: 8px;
+        }
+
+        /* ── RESPONSIVE MEDIA QUERIES ── */
+        @media (max-width: 1024px) {
+          .health-summary-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+          }
+          .quick-actions-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+          }
+          .trend-stat-row {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+          }
+        }
+
+        @media (max-width: 768px) {
+          .health-page-header {
+            gap: 10px !important;
+            margin-bottom: 10px !important;
+            flex-direction: row !important;
+            align-items: center !important;
+          }
+          .health-icon-badge {
+            width: 38px !important;
+            height: 38px !important;
+          }
+          .health-page-title {
+            font-size: 20px !important;
+          }
+          .health-page-subtitle {
+            font-size: 12px !important;
+          }
+          .health-primary-cta-container {
+            margin-bottom: 12px !important;
+          }
+          .health-primary-scanner-btn {
+            width: 100% !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            font-size: 13.5px !important;
+            padding: 0 14px !important;
+            justify-content: center !important;
+          }
+
+          /* Compact AI Health Monitoring Card on Mobile */
+          .prediction-hero-banner {
+            padding: 14px 16px !important;
+            border-radius: 14px !important;
+            margin-bottom: 16px !important;
+          }
+          .hero-badge {
+            padding: 3px 8px !important;
+            font-size: 10px !important;
+            margin-bottom: 6px !important;
+          }
+          .hero-banner-title {
+            font-size: 16px !important;
+            line-height: 1.25 !important;
+            margin-bottom: 4px !important;
+          }
+          .hero-banner-desc {
+            font-size: 12px !important;
+            line-height: 1.4 !important;
+            margin-bottom: 12px !important;
+          }
+          .hero-banner-actions {
+            display: flex !important;
+            width: 100% !important;
+          }
+          .health-secondary-btn {
+            width: 100% !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            font-size: 13px !important;
+            padding: 0 14px !important;
+            justify-content: center !important;
+          }
+
+          /* Summary Cards — Responsive 2x2 Grid on Mobile */
+          .health-summary-grid {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 10px !important;
+            margin-bottom: 16px !important;
+          }
+          .health-stat-card {
+            padding: 12px 14px !important;
+            border-radius: 16px !important;
+            min-width: 0 !important;
+            word-break: break-word !important;
+            overflow-wrap: anywhere !important;
+          }
+          .stat-value {
+            font-size: 20px !important;
+            font-weight: 800 !important;
+            line-height: 1.1 !important;
+            margin-top: 4px !important;
+          }
+          .stat-label {
+            font-size: 11px !important;
+          }
+          .stat-subtext {
+            font-size: 10px !important;
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+          }
+          .quick-actions-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+            margin-bottom: 18px !important;
+          }
+          .action-card {
+            padding: 12px 10px !important;
+            border-radius: 12px !important;
+            min-width: 0 !important;
+          }
+          .action-card-icon {
+            width: 34px !important;
+            height: 34px !important;
+            margin-bottom: 8px !important;
+          }
+          .action-card-title {
+            font-size: 12.5px !important;
+            line-height: 1.2 !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+          }
+          .action-card-desc {
+            font-size: 10px !important;
+            line-height: 1.2 !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+          }
+          .action-card-arrow {
+            display: none !important;
+          }
+          .trend-stat-row {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .trend-stat-box {
+            padding: 10px 12px !important;
+          }
+          .trend-box-val {
+            font-size: 18px !important;
+          }
+          .health-page-header {
+            flex-direction: row;
+            align-items: center;
+          }
+          .priority-animals-grid {
+            grid-template-columns: 1fr;
+          }
+          .vitals-row {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+          .health-history-section {
+            padding: 16px 14px !important;
+            border-radius: 16px !important;
+          }
+          .history-filter-bar {
+            flex-direction: column !important;
+            align-items: stretch !important;
+            gap: 10px !important;
+          }
+          .search-input-wrapper {
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .filter-selects-row {
+            width: 100% !important;
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .select-input {
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .health-log-card {
+            display: block !important;
+            padding: 12px 14px !important;
+            min-height: auto !important;
+          }
+          .health-log-card > .health-log-icon-box,
+          .health-log-card > .health-log-main,
+          .health-log-card > .health-log-badge-box,
+          .health-log-card > .health-log-arrow-box {
+            display: none !important;
+          }
+          .health-log-mobile-container {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 8px !important;
+            width: 100% !important;
+          }
+          .health-log-mobile-header {
+            display: flex !important;
+            align-items: center !important;
+            gap: 10px !important;
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .health-log-mobile-title-wrap {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 2px !important;
+            min-width: 0 !important;
+            flex: 1 !important;
+          }
+          .health-log-mobile-meta {
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            flex-wrap: wrap !important;
+          }
+          .health-log-mobile-symptoms {
+            font-size: 12px !important;
+            white-space: normal !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            line-height: 1.4 !important;
+            color: var(--text-secondary) !important;
+          }
+          .health-log-mobile-footer {
+            display: flex !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            padding-top: 8px !important;
+            border-top: 1px solid var(--border-light) !important;
+            width: 100% !important;
+          }
+          .detail-grid-2x2 {
+            grid-template-columns: 1fr !important;
+            gap: 8px !important;
+          }
+          .detail-modal-footer-row {
+            flex-direction: column-reverse !important;
+            gap: 8px !important;
+          }
+          .detail-modal-footer-row button {
+            width: 100% !important;
+          }
+          .modal-actions-footer {
+            flex-direction: column-reverse;
+          }
+          .modal-actions-footer button {
+            width: 100%;
+          }
+        }
+
+        @media (max-width: 480px) {
+          .filter-selects-row {
+            grid-template-columns: 1fr !important;
+            gap: 8px !important;
+          }
+        }
+      `}</style>
+    </div>
+  );
+}
