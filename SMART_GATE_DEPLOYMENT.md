@@ -37,11 +37,11 @@ The initial Smart Gate schema and first hardening migration were applied in the 
 1. `supabase/migrations/20261002153000_create_smart_gate_monitoring.sql`
 2. `supabase/migrations/20261003000001_harden_smart_gate_summary.sql`
 
-They create the gate devices, sessions, events, one-use QR verifications, and alerts; enable owner-scoped RLS; and expose authenticated RPCs for writes, reconciliation, and session summaries. The five initial gate tables and authenticated session RPCs were verified after application. The newest migration below is a required deployment step and has not been verified against the production database from this workspace:
+They create the gate devices, sessions, events, one-use QR verifications, and alerts; enable owner-scoped RLS; and expose authenticated RPCs for writes, reconciliation, and session summaries. The five initial gate tables and authenticated session RPCs were verified after application. The latest migration was subsequently applied by the project owner and its new tables, RPCs, and animal history column were verified in the production Supabase project on 2026-10-03:
 
 3. `supabase/migrations/20261003000002_camera_gate_tracking_history.sql`
 
-It adds gate line configuration, camera crossing history, short-lived live-track rows, movement observations, animal last-seen timestamps, farm-owner read policies, and secured write RPCs. Apply it before deploying this version of the frontend; older production builds will not have the required tables and functions.
+It adds gate line configuration, camera crossing history, short-lived live-track rows, movement observations, animal last-seen timestamps, farm-owner read policies, and secured write RPCs. The migration is now present in production; older frontend deployments still will not use the new camera-gate flow.
 
 ## Environment variables
 
@@ -78,16 +78,16 @@ For the Vite development server, put local-only values in the ignored `.env.loca
 ## Deploy
 
 1. For the full Hostinger VPS deployment (frontend, existing API routes, and private ML backend), follow [HOSTINGER_DEPLOYMENT.md](HOSTINGER_DEPLOYMENT.md). Keep `best.pt` private and supply the same `ML_API_SECRET` through the Hostinger Compose environment.
-2. Apply and verify all three Smart Gate migrations on the target Supabase project. The third migration is required by this workspace and is not yet confirmed in production.
+2. All three Smart Gate migrations are applied and the latest camera tracking objects were verified in the production Supabase project.
 3. Set the Vercel frontend variables and the private detector-host variables below. The model backend must be deployed to an HTTPS host that contains the private weights; the repository ignores the model file, so a Git deployment alone does not include it.
 4. Sign in with a farm account, start a short session, verify a registered QR, confirm a test movement, and finish reconciliation after the selected window.
 
-The `alpasfarm` Vercel project is connected to the `Aberte-m4rlon/ALPASFARM` GitHub repository and deploys `main`. The last recorded production deployment is from commit `0c59176` and does not include this workspace's changes. The production AI route was reported without `GROQ_API_KEY`; recheck it in Vercel before deployment. Production Smart Gate use also requires the third Supabase migration and an HTTPS-hosted model backend with the private weights.
+The `alpasfarm` Vercel project is connected to the `Aberte-m4rlon/ALPASFARM` GitHub repository and deploys `main`. The last recorded production deployment is from commit `0c59176` and does not include this workspace's changes. The production AI route was reported without `GROQ_API_KEY`; recheck it in Vercel before deployment. Production Smart Gate use still requires an HTTPS-hosted model backend with the private weights and matching server-only API secrets.
 
 ## Current external access status
 
-The ignored `.env.local` is for development only and points the server-side detector proxy at a loopback service. Production must use an HTTPS `ML_BACKEND_URL`; the Smart Gate API rejects loopback detector URLs in production. This workspace has not deployed code or changed Vercel environment settings. Keep `ML_API_SECRET`, `SPECIES_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `GROQ_API_KEY` server-only; never copy them into a `VITE_*` setting. The live application URL was not fetched from this session, so deployment metadata and runtime logs are the available production evidence.
+The ignored `.env.local` is for development only and points the server-side detector proxy at a loopback service. Production must use an HTTPS `ML_BACKEND_URL`; the Smart Gate API rejects loopback detector URLs in production. The new frontend commit has not been pushed or deployed, and no Vercel environment settings were changed. Keep `ML_API_SECRET`, `SPECIES_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `GROQ_API_KEY` server-only; never copy them into a `VITE_*` setting. The production Supabase migration is verified, but the production ML endpoint is not configured.
 
 ## Verification
 
-The current gate-domain suite contains 15 focused identity, tracking, crossing, movement-observation, debounce, and five-animal return/re-scan tests. The Python unit suite passed 15 tests, with one legacy API-key test skipped because its optional `API_KEY` was not configured; Python syntax compilation passed. The current goat and sheep sample images previously produced their matching classes using the original private `best.pt`. TypeScript checks passed and a production Vite bundle was generated. Supabase authorization, the new live-track/crossing RPCs, and the end-to-end camera workflow still require the newest migration applied to an accessible test project; they were not exercised against a database from this workspace.
+The current gate-domain suite contains 15 focused identity, tracking, crossing, movement-observation, debounce, and five-animal return/re-scan tests. The Python unit suite passed 15 tests, with one legacy API-key test skipped because its optional `API_KEY` was not configured; Python syntax compilation passed. The current goat and sheep sample images previously produced their matching classes using the original private `best.pt`. TypeScript checks passed and a production Vite bundle was generated. The production migration objects were verified read-only; authenticated production camera use and the full end-to-end workflow have not yet been exercised.
