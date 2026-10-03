@@ -20,13 +20,11 @@ import { RecommendationsPage } from './pages/RecommendationsPage';
 import { DailyAlertsPage } from './pages/DailyAlertsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { ScannerPage } from './pages/ScannerPage';
 import { PublicAnimalPage } from './pages/PublicAnimalPage';
 import { ActivityLogPage } from './pages/ActivityLogPage';
 import { AdminPage } from './pages/AdminPage';
 import { MyAIPage } from './pages/MyAIPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
-import { CameraScreeningPage } from './pages/CameraScreeningPage';
 import { LivestockMonitoringPage } from './pages/LivestockMonitoringPage';
 import { ShieldAlert } from 'lucide-react';
 
@@ -168,11 +166,11 @@ function AppRoutes() {
         <Route path="/recommendations" element={<RequireRole allowed={ALL_FARM_ROLES}><RecommendationsPage /></RequireRole>} />
         <Route path="/daily-alerts" element={<RequireRole allowed={ALL_FARM_ROLES}><DailyAlertsPage /></RequireRole>} />
         <Route path="/notifications" element={<RequireRole allowed={ALL_FARM_ROLES}><NotificationsPage /></RequireRole>} />
-        <Route path="/scanner" element={<RequireRole allowed={ALL_FARM_ROLES}><ScannerPage /></RequireRole>} />
+        <Route path="/scanner" element={<RequireRole allowed={ALL_FARM_ROLES}><Navigate to="/livestock-monitoring" replace /></RequireRole>} />
         <Route path="/activity-log" element={<RequireRole allowed={ALL_FARM_ROLES}><ActivityLogPage /></RequireRole>} />
         <Route path="/settings" element={<RequireRole allowed={ALL_FARM_ROLES}><SettingsPage /></RequireRole>} />
         <Route path="/myai" element={<RequireRole allowed={ALL_FARM_ROLES}><MyAIPage /></RequireRole>} />
-        <Route path="/camera-screening" element={<RequireRole allowed={ALL_FARM_ROLES}><CameraScreeningPage /></RequireRole>} />
+        <Route path="/camera-screening" element={<Navigate to="/livestock-monitoring" replace />} />
         <Route path="/livestock-monitoring" element={<RequireRole allowed={ALL_FARM_ROLES}><LivestockMonitoringPage /></RequireRole>} />
 
         {/* ── System Admin routes ── */}

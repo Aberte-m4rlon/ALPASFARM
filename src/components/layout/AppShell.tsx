@@ -12,7 +12,7 @@ import { FloatingAICloud } from '../FloatingAICloud';
 export const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/dashboard':        { title: 'Buod ng Bukid',        subtitle: 'Pangkalahatang kalagayan at mga gawain sa iyong bukid ngayong araw' },
   '/animals':          { title: 'Kambing at Tupa',      subtitle: 'Pamamahala ng mga kambing at tupa sa bukid' },
-  '/health':           { title: 'Health Monitoring',    subtitle: 'Subaybayan ang kalagayan ng bawat kambing at tupa.' },
+  '/health':           { title: 'Kalusugan at Gamot',   subtitle: 'Mga naitalang tala, gamutan, at paalala para sa kawan.' },
   '/breeding':         { title: 'Breeding',             subtitle: 'Pagpaparami, pagbubuntis, at panganganak ng kambing at tupa' },
   '/sales':            { title: 'Benta ng Kambing at Tupa', subtitle: 'Pamamahala sa pagbebenta ng kambing at tupa at kita' },
   '/vaccinations':     { title: 'Mga Bakuna',           subtitle: 'Iskedyul ng bakuna at mga paalala' },
@@ -25,8 +25,8 @@ export const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = 
   '/notifications':    { title: 'Mga Paalala',          subtitle: 'Mga alerto at notification' },
   '/activity-log':     { title: 'Activity Log',         subtitle: 'Kasaysayan ng mga gawain sa bukid' },
   '/myai':             { title: 'AI Farm Assistant',    subtitle: 'Katuwang sa pagsasaka at kalusugan ng kambing at tupa' },
-  '/camera-screening': { title: 'AI Health Scanner',    subtitle: 'Itutok ang camera sa kambing o tupa.' },
-  '/livestock-monitoring': { title: 'Smart Gate', subtitle: 'QR identification at livestock entry/exit monitoring.' },
+  '/camera-screening': { title: 'Camera Monitoring',   subtitle: 'Pagkilala sa hayop at pagsubaybay sa pagdaan sa gate.' },
+  '/livestock-monitoring': { title: 'Camera Monitoring', subtitle: 'Pagkilala sa hayop at pagsubaybay sa pagdaan sa gate.' },
   '/scanner':          { title: 'QR Scanner',           subtitle: 'I-scan ang QR code ng kambing o tupa' },
   '/admin':            { title: 'Mga User',             subtitle: 'Pamamahala ng mga user at bukid' },
   '/super-admin':      { title: 'Super Admin',          subtitle: 'Pangkalahatang kontrol sa system' },
@@ -72,18 +72,6 @@ export function AppShell({ children }: AppShellProps) {
     refreshNotifications();
   };
 
-  // Dedicate true full-screen mode without any sidebar, header, AI button, or bottom nav
-  if (location.pathname === '/camera-screening') {
-    return (
-      <main
-        className="camera-screening-fullscreen"
-        style={{ width: '100vw', height: '100dvh', overflow: 'hidden', margin: 0, padding: 0 }}
-      >
-        {children}
-      </main>
-    );
-  }
-
   return (
     <div className="app-layout">
       {/* Desktop Sidebar */}
@@ -118,7 +106,7 @@ export function AppShell({ children }: AppShellProps) {
       </div>
 
       {/* AI Cloud Floating Assistant (hidden on full-screen camera scanner) */}
-      {location.pathname !== '/camera-screening' && <FloatingAICloud />}
+      {location.pathname !== '/camera-screening' && location.pathname !== '/livestock-monitoring' && <FloatingAICloud />}
 
       {/* Mobile Fixed Bottom Navigation (<= 768px) */}
       <MobileBottomNav role={role} getBadge={getBadge} />

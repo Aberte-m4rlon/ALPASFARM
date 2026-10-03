@@ -225,7 +225,7 @@ export function AdminPage() {
             <div style={{ fontWeight: 700, fontSize: 13, color: '#EF4444', marginBottom: 2 }}>Pumalya ang pag-load ng mga user</div>
             <div style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)' }}>{loadError}</div>
             <div style={{ fontSize: 11, color: 'var(--color-text-secondary, #475569)', marginTop: 4 }}>
-              Siguraduhing tama ang <code>VITE_SUPABASE_SERVICE_KEY</code> para sa project <code>bsotlxbvanpwengftfli</code>.
+              Suriin ang Supabase URL, anon key, at RLS access para sa account na ito. Huwag maglagay ng service-role key sa browser.
             </div>
           </div>
         </div>

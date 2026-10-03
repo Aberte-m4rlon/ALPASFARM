@@ -2,17 +2,16 @@
  * SuperAdminPage — Full system control for super_admin role.
  *
  * DATA STRATEGY:
- * - Primary source: public.profiles (joined with auth.users via service client)
- * - Fallback: profiles table alone when auth.admin.listUsers fails
- * - This ensures the dashboard always shows real user counts even if
- *   VITE_SUPABASE_SERVICE_KEY is missing from the deployment env.
+ * - Reads profile and farm records using the signed-in browser session and RLS.
+ * - The browser never receives a Supabase service-role key; cross-account admin
+ *   actions must go through a separately authenticated server endpoint.
  *
  * ROOT CAUSE OF 0 USERS (fixed):
  * - Previously relied solely on svcClient.auth.admin.listUsers()
  * - That API requires a valid service_role key at runtime
  * - If the key is missing/wrong in Vercel env vars, it returns empty silently
- * - Fix: query public.profiles first (anon key works with RLS service bypass),
- *   then enrich with auth.admin data when available
+ * - Browser queries are limited by database RLS; auth.admin enrichment is
+ *   expected to fail with the public anon client and is only best-effort.
  */
 import { useState, useEffect } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -123,9 +122,7 @@ export function SuperAdminPage() {
     }
 
     try {
-      // ── Step 1: Load profiles via service client (bypasses RLS) ──
-      // This is safe — svcClient uses the service_role key which is server-side only.
-      // VITE_SUPABASE_SERVICE_KEY must be set in Vercel env vars.
+      // ── Step 1: Load only profiles allowed by the signed-in user's RLS rules. ──
       const profilesRes = await svcClient
         .from('profiles')
         .select('id, role, full_name, is_active, created_at, email');
@@ -406,7 +403,7 @@ export function SuperAdminPage() {
               <EmptyState
                 icon={<Users size={32} />}
                 title="Walang nahanap na user"
-                description="Siguraduhing umiiral ang profiles table at naka-configure ang VITE_SUPABASE_SERVICE_KEY."
+                description="Suriin ang profiles table at RLS access. Huwag ilagay ang service-role key sa browser o sa VITE_ variable."
               />
             ) : (
               <div className="table-wrap">

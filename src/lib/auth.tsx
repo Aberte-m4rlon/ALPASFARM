@@ -3,6 +3,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { formatPhoneNumber } from './sms';
 import { isFirebaseConfigured, firebaseAuth } from './firebase';
+import { isSupabaseAuthUserId } from './supabaseIdentity';
 import {
   sendFirebasePhoneOtp,
   verifyFirebasePhoneOtp,
@@ -136,6 +137,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Super-admin email always gets super_admin role regardless of DB state
     const fallbackRole: UserRole = isSuperAdminEmail ? 'super_admin' : 'farm_manager';
 
+    // Firebase UIDs are opaque strings, not Supabase auth.users UUIDs.
+    // Never send one to a UUID-backed profiles.id column.
+    if (!isSupabaseAuthUserId(userId)) {
+      return { id: userId, role: fallbackRole, full_name: null, is_active: true };
+    }
+
     try {
       const { data, error } = await supabase
         .from('profiles')
@@ -221,6 +228,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!mounted) return;
         if (fbUser) {
           const email = fbUser.email || (fbUser.phoneNumber ? `${fbUser.phoneNumber.replace(/[^0-9]/g, '')}@phone.alpasfarm.local` : null);
+
+          // Email/password sign-in can authenticate the same person in both
+          // Firebase and Supabase. Prefer the real Supabase UUID session when
+          // it matches, so database queries and RLS use auth.users.id.
+          const { data: authData } = await supabase.auth.getSession();
+          const supabaseSession = authData.session;
+          const supabaseEmail = supabaseSession?.user.email?.trim().toLowerCase();
+          const firebaseEmail = fbUser.email?.trim().toLowerCase();
+          const supabasePhone = supabaseSession?.user.phone?.replace(/\D/g, '');
+          const firebasePhone = fbUser.phoneNumber?.replace(/\D/g, '');
+          const sameAccount = Boolean(
+            (supabaseEmail && firebaseEmail && supabaseEmail === firebaseEmail) ||
+            (supabasePhone && firebasePhone && supabasePhone === firebasePhone),
+          );
+
+          if (supabaseSession && isSupabaseAuthUserId(supabaseSession.user.id) && sameAccount) {
+            const p = await fetchProfile(supabaseSession.user.id, supabaseSession.user.email);
+            if (mounted) {
+              setProfile(p);
+              setSession(supabaseSession);
+              setLoading(false);
+            }
+            return;
+          }
+
           const p = await fetchProfile(fbUser.uid, email);
           if (mounted) {
             setProfile(p);

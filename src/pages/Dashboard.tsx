@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useFarmData } from '../lib/useFarmData';
-import { useAllScreenings } from '../lib/useCameraScreenings';
+import { useGateMonitoringSummary } from '../lib/useGateMonitoringSummary';
 import { generateRecommendations } from '../lib/recommendations';
 import {
   inventoryStatus,
@@ -54,7 +54,7 @@ ChartJS.register(
 
 export function Dashboard() {
   const farmData = useFarmData();
-  const { screenings: cameraScreenings } = useAllScreenings();
+  const gateMonitoring = useGateMonitoringSummary();
   const navigate = useNavigate();
   const { animals, healthRecords, weightRecords, vaccinations, inventory, breedingRecords, settings, sales } = farmData;
 
@@ -237,11 +237,8 @@ export function Dashboard() {
       }
     });
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const screenedTodayCount = (cameraScreenings || []).filter((s) => s.created_at && s.created_at.startsWith(todayStr)).length;
-
-    return { highRisk, moderateRisk, healthyCount, screenedTodayCount, medicationNeededList };
-  }, [displayedAnimals, healthRecords, cameraScreenings]);
+    return { highRisk, moderateRisk, healthyCount, medicationNeededList };
+  }, [displayedAnimals, healthRecords]);
 
   // ── 3. Breeding & Gestation ────────────────────────────────────────────────
   const breedingStats = useMemo(() => {
@@ -600,6 +597,79 @@ export function Dashboard() {
           </button>
         </div>
       </div>
+
+      <Card variant="default" padding="lg" style={{ border: '1px solid rgba(35,139,69,.18)' }}>
+        <CardHeader
+          title={
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Camera size={18} color="var(--color-primary, #238B45)" />
+              <span>Camera Monitoring</span>
+            </div>
+          }
+          subtitle="Mga totoong gate entry, QR identity, at alert mula sa Supabase."
+          action={<Button variant="outline" size="sm" onClick={() => navigate('/livestock-monitoring')}>Buksan ang camera</Button>}
+        />
+        <CardContent>
+          {!gateMonitoring.available ? (
+            <p role="status" style={{ margin: 0, color: 'var(--color-text-secondary, #64748B)', fontSize: 13 }}>
+              Hindi mabuksan ang camera monitoring history. Tiyaking nailapat ang Supabase camera migration.
+            </p>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
+                {[
+                  ['Inaasahan', gateMonitoring.summary?.expected_animal_ids.length ?? gateMonitoring.session?.expected_count ?? activeAnimals.length],
+                  ['Nakikita ngayon', gateMonitoring.cameraMetrics?.live_track_count ?? gateMonitoring.liveTracks.length],
+                  ['Kambing sa camera', gateMonitoring.cameraMetrics?.live_goat_count ?? gateMonitoring.liveTracks.filter((track) => track.species_detected === 'goat').length],
+                  ['Tupa sa camera', gateMonitoring.cameraMetrics?.live_sheep_count ?? gateMonitoring.liveTracks.filter((track) => track.species_detected === 'sheep').length],
+                  ['Tawid sa camera', gateMonitoring.cameraMetrics?.crossing_count ?? gateMonitoring.crossings.length],
+                  ['Tawid na wala pang QR', gateMonitoring.cameraMetrics?.unidentified_crossing_count ?? gateMonitoring.crossings.filter((crossing) => !crossing.qr_verified).length],
+                  ['Nakilala sa QR', gateMonitoring.summary?.confirmed_animal_ids.length ?? 0],
+                  ['Nakumpirmang pasok', gateMonitoring.cameraMetrics?.verified_entry_count ?? gateMonitoring.events.filter((event) => event.direction === 'entry' && event.qr_verified).length],
+                  ['Nasa kulungan', gateMonitoring.summary?.inside_animal_ids.length ?? 0],
+                  ['Galaw na kailangang tingnan', gateMonitoring.alerts.filter((alert) => alert.alert_type === 'movement_observation' && alert.status === 'active').length],
+                  ['Hindi pa nakikita', gateMonitoring.summary?.unaccounted_animal_ids.length ?? 0],
+                ].map(([label, value]) => (
+                  <div key={String(label)} style={{ padding: '11px 12px', borderRadius: 12, background: 'var(--color-surface-muted, #F7FAF7)', border: '1px solid var(--color-border, #E5E7EB)' }}>
+                    <strong style={{ display: 'block', fontSize: 20, color: 'var(--color-text-primary, #174B2A)' }}>{value}</strong>
+                    <span style={{ color: 'var(--color-text-secondary, #64748B)', fontSize: 11 }}>{label}</span>
+                  </div>
+                ))}
+              </div>
+
+              {gateMonitoring.session?.status === 'monitoring' && (
+                <p style={{ margin: '12px 0 0', color: '#176B35', fontSize: 12, fontWeight: 700 }}>
+                  May aktibong pagsusuri sa gate · nagsimula {new Intl.DateTimeFormat('fil-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(gateMonitoring.session.started_at))}
+                </p>
+              )}
+
+              {(gateMonitoring.summary?.unaccounted_animal_ids.length ?? 0) > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 12 }}>
+                  {gateMonitoring.summary?.unaccounted_animal_ids.map((animalId) => {
+                    const animal = animals.find((record) => record.id === animalId);
+                    if (!animal) return null;
+                    return <Badge key={animalId} variant="warning">{animal.tag_id} · {animal.name}</Badge>;
+                  })}
+                </div>
+              )}
+
+              {gateMonitoring.events.slice(0, 4).map((event) => {
+                const animal = animals.find((record) => record.id === event.animal_id);
+                return (
+                  <div key={event.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, paddingTop: 9, marginTop: 9, borderTop: '1px solid var(--color-border, #E5E7EB)', fontSize: 11 }}>
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {animal ? `${animal.tag_id} · ${animal.name}` : 'Rehistradong hayop'} · {event.direction === 'entry' ? 'Nakabalik' : 'Lumabas'}
+                      {event.movement_observation !== 'normal' ? ' · Kailangan ng pag-check' : ''}
+                    </span>
+                    <time style={{ flex: '0 0 auto', color: 'var(--color-text-secondary, #64748B)' }}>{new Intl.DateTimeFormat('fil-PH', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.created_at))}</time>
+                  </div>
+                );
+              })}
+              {gateMonitoring.loading && <p style={{ margin: '10px 0 0', color: 'var(--color-text-secondary, #64748B)', fontSize: 11 }}>Ina-update ang camera history…</p>}
+            </>
+          )}
+        </CardContent>
+      </Card>
 
       {/* ═════════════════════════════════════════════════════════════════════ */}
       {/* SECTION 1: MGA KAMBING AT TUPA SA BUKID (Herd Breakdown)                      */}

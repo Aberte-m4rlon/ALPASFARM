@@ -2,7 +2,7 @@
  * useMLScreening.ts — AlpasFarm Tabular Health Screening Hook
  *
  * UPDATED: Now calls /api/ml/health-screening (Vercel serverless function)
- * instead of localhost:8000 (Python service).
+ * instead of calling the Python service directly from the browser.
  *
  * The Vercel endpoint implements the trained Random Forest's prediction logic
  * in TypeScript using the model's scaler parameters and feature importances.

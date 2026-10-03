@@ -1,8 +1,8 @@
 /**
  * MyAI — AI provider abstraction for AlpasFarm
  *
- * LOCAL  (VITE_AI_MODE=local):
- *   Browser → Ollama localhost:11434 directly
+ * LOCAL DEVELOPMENT (VITE_AI_MODE=local):
+ *   Browser → an explicitly configured Ollama URL
  *
  * PRODUCTION  (VITE_AI_MODE=production, or env not set):
  *   Browser → POST /api/ai/chat (Vercel serverless) → Groq API
@@ -17,10 +17,10 @@
 export type AIMode = 'local' | 'production';
 
 export const AI_MODE: AIMode =
-  (import.meta.env.VITE_AI_MODE as AIMode) === 'local' ? 'local' : 'production';
+  import.meta.env.DEV && (import.meta.env.VITE_AI_MODE as AIMode) === 'local' ? 'local' : 'production';
 
-// Local Ollama config (used only when VITE_AI_MODE=local)
-const OLLAMA_URL   = import.meta.env.VITE_OLLAMA_URL   ?? 'http://localhost:11434';
+// Local Ollama is only enabled in development and requires an explicit URL.
+const OLLAMA_URL   = ((import.meta.env.VITE_OLLAMA_URL as string | undefined) ?? '').trim().replace(/\/+$/, '');
 const OLLAMA_MODEL = import.meta.env.VITE_OLLAMA_MODEL ?? 'qwen2.5:1.5b';
 
 // Production endpoint — the Vercel serverless function holds the API key
@@ -105,6 +105,7 @@ export type AIStatus =
 export async function checkAIStatus(): Promise<AIStatus> {
   // Local mode: test Ollama directly
   if (AI_MODE === 'local') {
+    if (!OLLAMA_URL) return 'offline';
     try {
       const r = await fetch(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(3000) });
       if (r.ok) {
@@ -154,7 +155,7 @@ TONE & SPEAKING STYLE:
 
 YOUR CAPABILITIES IN ALPASFARM:
 1. Pamamahala ng Kambing at Tupa (Herd Tracking): Goats (kambing) and Sheep (tupa), Tag IDs, vitals, timbang, at health/breeding status.
-2. AI Health Scanner: 2-segundong pagsusuri gamit ang camera para sa maagang pagtukoy ng mga panlabas na sintomas.
+2. Camera Monitoring: camera tracking, QR-verified gate events, at limited movement observations mula sa aktuwal na tala ng bukid.
 3. Health Monitoring: Pagsusuri sa lagnat, pulmonya, pagtatae, pamamaga ng tiyan (bloat), FAMACHA score para sa bulate, atbp.
 4. Pagpapalahi (Breeding): 150-araw na pagbubuntis, inaasahang panganganak, at kahandaan ng inahin sa barako.
 5. Mga Bakuna at Deworming: Iskedyul ng bakuna at pampurga na may mga paalala kapag overdue.
@@ -164,6 +165,8 @@ MAHAHALAGANG TUNTUNIN SA KALUSUGAN AT GABAY:
 - Ikaw ay katulong sa pag-oobserba at pamamahala ng bukid, HINDI isang klinikal na beterinaryo.
 - Huwag kailanman magbigay ng pinal na medikal na diagnosis. Palaging paalalahanan ang magsasaka na kumonsulta sa lisensyadong beterinaryo kung malala o lumalala ang sintomas ng alaga.
 - Gamitin ang tunay na datos ng bukid na ibinibigay sa pag-uusap na ito. Huwag mag-imbento o mag-hallucinate ng mga kambing, tupa, tala, o numero na wala sa talaan.
+- Para sa tanong tungkol sa gate, gamitin lamang ang [CAMERA MONITORING] records. Ihiwalay ang na-save na QR events sa pansamantalang live camera tracks; walang persisted visible count kung hindi ito kasama sa datos.
+- Ang "hindi pa nakumpirma sa loob" ay hindi permanenteng nawawala. Huwag magbigay ng pangalan kung walang animal ID sa kasalukuyang reconciliation.
 - Kung wala sa talaan ang hinahanap, sabihin nang tapat: "Wala po sa kasalukuyang talaan ng AlpasFarm ang impormasyong iyan."
 - Panatilihing maikli, diretso sa punto, at madaling basahin ang mga sagot gamit ang mga bullet points.`;
 
@@ -181,16 +184,70 @@ export function buildFarmContext(
     settings: any | null;
     cameraScreenings?: any[]; // optional — camera ML screening results
     sales?: any[]; // animal sales records
+    gateMonitoring?: {
+      session: any | null;
+      summary: any | null;
+      events: any[];
+      crossings: any[];
+      cameraMetrics: any | null;
+      liveTracks: any[];
+      alerts: any[];
+      available: boolean;
+      loading: boolean;
+    };
   },
   question: string,
 ): string {
   const q = question.toLowerCase();
   const today = new Date().toISOString().slice(0, 10);
-  const active = farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+  const active = farmData.animals.filter((a) =>
+    !a.archived && !a.is_sold && !['sold', 'deceased', 'transferred'].includes(String(a.status ?? '').toLowerCase()),
+  );
   const nm: Record<string, string> = {};
   farmData.animals.forEach((a) => { nm[a.id] = a.name; });
-
   const lines: string[] = [];
+
+  if (/gate|camera monitoring|nakabalik|nakita sa gate|huling na-scan|huling nakita|last seen|unaccounted|hindi pa nakita|hindi nakita|qr.*scan|scan.*qr|gate entry|pumasok sa kulungan|hindi karaniwang galaw|movement observation|\breturn(ed)?\b|reconcil|kumpleto|complete/.test(q)) {
+    const monitoring = farmData.gateMonitoring;
+    if (!monitoring || monitoring.loading) {
+      lines.push('\n[CAMERA MONITORING] Hindi pa kumpleto ang pagkuha ng monitoring records. Huwag magbigay ng bilang o pangalan hangga’t wala ang datos.');
+    } else if (!monitoring.available) {
+      lines.push('\n[CAMERA MONITORING] Hindi mabasa ang gate records ng account na ito. Sabihin sa user na subukan muli; huwag gumawa ng sagot mula sa lumang datos.');
+    } else if (!monitoring.session) {
+      lines.push('\n[CAMERA MONITORING] Wala pang naka-save na monitoring session sa database. Walang persisted live-camera count na mababanggit.');
+    } else {
+      const session = monitoring.session;
+      const summary = monitoring.summary;
+      const activeById = new Map(active.map((animal) => [animal.id, animal]));
+      const animalName = (id: string) => {
+        const animal = activeById.get(id);
+        return animal ? `${animal.tag_id} — ${animal.name}` : 'Hindi na aktibo o wala sa kasalukuyang tala';
+      };
+      const insideIds: string[] = summary?.inside_animal_ids ?? [];
+      const unaccountedIds: string[] = summary?.unaccounted_animal_ids ?? [];
+      const confirmedIds: string[] = summary?.confirmed_animal_ids ?? [];
+      const qrEvents = monitoring.events.filter((event) => event.qr_verified);
+      const liveGoats = monitoring.liveTracks.filter((track) => track.species_detected === 'goat').length;
+      const liveSheep = monitoring.liveTracks.filter((track) => track.species_detected === 'sheep').length;
+      const observations = monitoring.alerts.filter((alert) => alert.alert_type === 'movement_observation' && alert.status !== 'resolved');
+      lines.push(`\n[CAMERA MONITORING] Saved session ${session.id} (${session.status}) started ${session.started_at}. Expected snapshot: ${session.expected_count}.`);
+      lines.push(`Current database reconciliation: ${insideIds.length} confirmed inside, ${confirmedIds.length} uniquely identified, ${unaccountedIds.length} not currently confirmed inside.`);
+      lines.push(`Current live detections saved to the database: ${monitoring.cameraMetrics?.live_track_count ?? monitoring.liveTracks.length} temporary tracks (${monitoring.cameraMetrics?.live_goat_count ?? liveGoats} goats, ${monitoring.cameraMetrics?.live_sheep_count ?? liveSheep} sheep); total saved camera crossings: ${monitoring.cameraMetrics?.crossing_count ?? monitoring.crossings.length}, crossings without verified QR identity: ${monitoring.cameraMetrics?.unidentified_crossing_count ?? monitoring.crossings.filter((crossing) => !crossing.qr_verified).length}.`);
+      lines.push('Unaccounted in this reconciliation (do not call permanently missing): ' + (unaccountedIds.length ? unaccountedIds.map(animalName).join('; ') : 'none'));
+      if (qrEvents.length) {
+        lines.push('Latest QR-verified gate events:');
+        qrEvents.slice(0, 10).forEach((event) => lines.push(`  ${animalName(event.animal_id)} | ${event.direction} | ${event.created_at} | ${event.movement_observation || 'no movement note'}`));
+      } else {
+        lines.push('Wala pang QR-verified gate event sa session na ito.');
+      }
+      if (observations.length) {
+        lines.push('Open movement observations (screening lang, hindi diagnosis):');
+        observations.slice(0, 10).forEach((alert) => lines.push(`  ${animalName(alert.animal_id)} | ${alert.created_at} | ${alert.message}`));
+      } else {
+        lines.push('Walang aktibong movement-observation alert sa session na ito.');
+      }
+    }
+  }
 
   // Always include animals summary
   lines.push(`[FARM DATA] Date: ${today}`);
@@ -535,6 +592,7 @@ async function* _streamOllama(
   onToken: (token: string) => void,
   signal?: AbortSignal,
 ): AsyncGenerator<void> {
+  if (!OLLAMA_URL) throw new Error('Configure VITE_OLLAMA_URL to use local AI in development.');
   const formattedMessages = messages.map((m) => {
     const msgObj: any = { role: m.role, content: m.content };
     if (m.image) {

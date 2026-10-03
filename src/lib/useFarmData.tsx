@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { supabase } from './supabase';
+import { isSupabaseAuthUserId } from './supabaseIdentity';
 import { useAuth } from './auth';
 import type {
   Animal,
@@ -79,6 +80,28 @@ const EMPTY: FarmData = {
   refresh: async () => {},
 };
 
+function farmDataErrorMessage(error: unknown): string {
+  const value = error && typeof error === 'object'
+    ? error as { code?: unknown; message?: unknown }
+    : {};
+  const code = typeof value.code === 'string' ? value.code : '';
+  const message = typeof value.message === 'string' ? value.message.toLowerCase() : '';
+
+  if (code === '22P02' || /invalid input syntax for type uuid/.test(message)) {
+    return 'Hindi valid na Supabase Auth UUID ang account na ginagamit sa database. Mag-sign in gamit ang naka-link na Supabase account.';
+  }
+  if (
+    code === '42P01' || code === 'PGRST205' ||
+    /relation .* does not exist|schema cache|could not find the table/.test(message)
+  ) {
+    return 'May kulang na Supabase database migration. Ilapat ang mga migration ng proyekto at subukan muli.';
+  }
+  if (code === '42501' || /permission denied|row-level security|not allowed/.test(message)) {
+    return 'Hindi pinapayagan ng Supabase ang account na ito na basahin ang datos ng bukid. Suriin ang farm membership at RLS policy.';
+  }
+  return 'May ilang datos na hindi makuha. Subukang muli.';
+}
+
 const FarmDataContext = createContext<FarmData>(EMPTY);
 
 export function FarmDataProvider({ children }: { children: ReactNode }) {
@@ -91,6 +114,16 @@ export function FarmDataProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     if (!user) {
       setData({ ...EMPTY, loading: false });
+      return;
+    }
+
+    if (!isSupabaseAuthUserId(user.id)) {
+      setData({
+        ...EMPTY,
+        loading: false,
+        loadError: 'Hindi naka-link ang Firebase account na ito sa Supabase account na kailangan para mabasa ang datos ng bukid. Mag-sign in gamit ang katugmang Supabase account.',
+        refresh,
+      });
       return;
     }
 
@@ -180,9 +213,11 @@ export function FarmDataProvider({ children }: { children: ReactNode }) {
         fetchUserSales(user.id, isSuperAdmin),
       ]);
 
-      if ([animalsRes, healthRes, weightRes, breedingRes, vaccRes, inventoryRes, invTxRes, feedRes, milkRes, notifRes, recRes, settingsRes].some((result) => Boolean(result.error))) {
+      const queryResults = [animalsRes, healthRes, weightRes, breedingRes, vaccRes, inventoryRes, invTxRes, feedRes, milkRes, notifRes, recRes, settingsRes] as Array<{ error?: unknown }>;
+      const failedQuery = queryResults.find((result) => Boolean(result.error));
+      if (failedQuery) {
         console.error('Failed to refresh farm data; keeping last successful data.');
-        setData((previous) => ({ ...previous, loading: false, loadError: 'May ilang datos na hindi makuha. Subukang muli.' }));
+        setData((previous) => ({ ...previous, loading: false, loadError: farmDataErrorMessage(failedQuery.error) }));
         return;
       }
 
@@ -240,8 +275,8 @@ export function FarmDataProvider({ children }: { children: ReactNode }) {
         refresh,
       });
     } catch (err) {
-      console.error('Error fetching farm data:', err);
-      setData((prev) => ({ ...prev, loading: false, loadError: 'May ilang datos na hindi makuha. Subukang muli.' }));
+      console.error('Error fetching farm data:', farmDataErrorMessage(err));
+      setData((prev) => ({ ...prev, loading: false, loadError: farmDataErrorMessage(err) }));
     }
   }, [user, isSuperAdmin, profile?.full_name]);
 

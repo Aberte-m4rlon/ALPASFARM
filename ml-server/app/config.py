@@ -9,11 +9,11 @@ API_KEY = os.getenv("API_KEY", "")
 SPECIES_API_KEY = os.getenv("SPECIES_API_KEY", "")
 _origins = os.getenv(
     "ALLOWED_ORIGINS",
-    "http://localhost:5173,https://alpasfarm.vercel.app",
+    "https://alpasfarm.vercel.app",
 )
 ALLOWED_ORIGINS = [origin.strip().rstrip("/") for origin in _origins.split(",") if origin.strip() and origin.strip() != "*"]
 if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = ["http://localhost:5173"]
+    ALLOWED_ORIGINS = ["https://alpasfarm.vercel.app"]
 
 # Model Config
 MODEL_VERSION = os.getenv("MODEL_VERSION", "goat-health-v1.0")

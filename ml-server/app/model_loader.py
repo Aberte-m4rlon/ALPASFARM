@@ -5,6 +5,7 @@ import torch.nn as nn
 from pathlib import Path
 from PIL import Image
 import logging
+from app.species_detector import MODEL_PATH as SPECIES_MODEL_PATH
 
 logger = logging.getLogger("ml-server")
 
@@ -69,6 +70,15 @@ class ModelLoader:
 
         for p in candidate_paths:
             if p.exists():
+                # best.pt is reserved for the strict goat/sheep detector. A species
+                # classifier is not a livestock health model and must not be reused
+                # by the legacy health-screening endpoint.
+                try:
+                    if p.resolve() == SPECIES_MODEL_PATH.resolve():
+                        logger.info("Skipping species detector weights in the health model loader.")
+                        continue
+                except OSError:
+                    pass
                 try:
                     logger.info(f"Loading YOLO model from: {p}...")
                     from ultralytics import YOLO

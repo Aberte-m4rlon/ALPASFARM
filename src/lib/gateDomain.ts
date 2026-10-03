@@ -37,6 +37,22 @@ export function getActiveAnimals<T extends {
   );
 }
 
+export function isGateScanDebounced(priorScanAt: number | undefined, now: number, debounceMs: number): boolean {
+  return priorScanAt !== undefined && now >= priorScanAt && now - priorScanAt < debounceMs;
+}
+
+export function gateMovementDebounceKey(animalId: string, direction: DomainGateDirection): string {
+  return `${animalId}:${direction}`;
+}
+
+export function shouldPlayNewActiveAlertSound(
+  soundEnabled: boolean,
+  seenAlertIds: ReadonlySet<string>,
+  alerts: readonly { id: string; status: string }[],
+): boolean {
+  return soundEnabled && alerts.some((alert) => alert.status === 'active' && !seenAlertIds.has(alert.id));
+}
+
 export function getGateAnimalSets(expectedIds: string[], events: readonly DomainGateEvent[]) {
   const confirmed = new Set(events.filter((event) => event.qr_verified).map((event) => event.animal_id));
   const latestDirection = new Map<string, DomainGateDirection>();

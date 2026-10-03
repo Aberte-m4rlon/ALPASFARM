@@ -72,6 +72,8 @@ export interface Animal {
   archived: boolean;
   status?: 'Active' | 'Sold' | 'Deceased' | 'Transferred' | string;
   is_sold?: boolean;
+  camera_last_seen_at?: string | null;
+  camera_last_qr_at?: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;

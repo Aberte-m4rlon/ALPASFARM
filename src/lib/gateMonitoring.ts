@@ -22,7 +22,10 @@ export interface GateSession {
   entered_count: number;
   exited_count: number;
   missing_count: number;
+  max_visible_tracks: number;
   reconciliation_window_minutes: number;
+  gate_line_y: number;
+  entry_flow: 'top-to-bottom' | 'bottom-to-top';
   started_at: string;
   ended_at: string | null;
 }
@@ -38,7 +41,48 @@ export interface GateEvent {
   qr_verified: boolean;
   confidence: number;
   tracking_id: string | null;
+  movement_observation: 'normal' | 'slow_approach' | 'prolonged_stop';
   created_at: string;
+}
+
+export interface GateCameraCrossing {
+  id: string;
+  crossing_key: string;
+  session_id: string;
+  user_id: string;
+  gate_id: string;
+  tracking_id: string;
+  species_detected: 'goat' | 'sheep';
+  direction: GateDirection;
+  confidence: number;
+  movement_observation: GateEvent['movement_observation'];
+  animal_id: string | null;
+  event_id: string | null;
+  qr_verified: boolean;
+  created_at: string;
+}
+
+export interface GateCameraMetrics {
+  session_id: string;
+  crossing_count: number;
+  identified_crossing_count: number;
+  unidentified_crossing_count: number;
+  camera_entry_count: number;
+  camera_exit_count: number;
+  verified_entry_count: number;
+  verified_exit_count: number;
+  live_track_count: number;
+  live_goat_count: number;
+  live_sheep_count: number;
+}
+
+export interface GateLiveTrack {
+  session_id: string;
+  user_id: string;
+  tracking_id: string;
+  species_detected: 'goat' | 'sheep';
+  confidence: number;
+  last_seen_at: string;
 }
 
 export interface GateAlert {
@@ -46,7 +90,7 @@ export interface GateAlert {
   session_id: string;
   user_id: string;
   animal_id: string;
-  alert_type: 'unaccounted';
+  alert_type: 'unaccounted' | 'movement_observation';
   message: string;
   status: GateAlertStatus;
   created_at: string;
@@ -61,6 +105,14 @@ export interface FinishGateResult {
   exited_count: number;
   unaccounted_ids: string[];
   unaccounted_count: number;
+}
+
+export interface GateSessionSummary {
+  session_id: string;
+  expected_animal_ids: string[];
+  confirmed_animal_ids: string[];
+  inside_animal_ids: string[];
+  unaccounted_animal_ids: string[];
 }
 
 export interface VerifiedGateQr {
@@ -97,11 +149,15 @@ export async function startGateSession(
   gateId: string,
   expectedAnimalIds: string[],
   windowMinutes: number,
+  gateLineY = 0.55,
+  entryFlow: 'top-to-bottom' | 'bottom-to-top' = 'top-to-bottom',
 ): Promise<GateSession> {
   const { data, error } = await supabase.rpc('start_gate_session', {
     p_gate_id: gateId,
     p_expected_animal_ids: [...new Set(expectedAnimalIds)],
     p_reconciliation_window_minutes: windowMinutes,
+    p_gate_line_y: gateLineY,
+    p_entry_flow: entryFlow,
   });
   return requireData<GateSession>(data, error);
 }
@@ -131,6 +187,26 @@ export async function getLatestGateSession(userId: string): Promise<GateSession 
   return data as GateSession | null;
 }
 
+export async function listGateSessionsForUser(userId: string): Promise<GateSession[]> {
+  const { data, error } = await supabase
+    .from('gate_sessions')
+    .select('*')
+    .eq('user_id', userId)
+    .order('started_at', { ascending: false })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateSession[];
+}
+
+export async function getGateSession(sessionId: string): Promise<GateSession> {
+  const { data, error } = await supabase
+    .from('gate_sessions')
+    .select('*')
+    .eq('id', sessionId)
+    .single();
+  return requireData<GateSession>(data, error);
+}
+
 export async function listGateEvents(sessionId: string): Promise<GateEvent[]> {
   const { data, error } = await supabase
     .from('gate_events')
@@ -140,6 +216,114 @@ export async function listGateEvents(sessionId: string): Promise<GateEvent[]> {
     .limit(250);
   if (error) throw new Error(error.message);
   return (data ?? []) as GateEvent[];
+}
+
+export async function listGateCameraCrossings(sessionId: string): Promise<GateCameraCrossing[]> {
+  const { data, error } = await supabase
+    .from('gate_camera_crossings')
+    .select('*')
+    .eq('session_id', sessionId)
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateCameraCrossing[];
+}
+
+export async function listGateEventsForUser(userId: string): Promise<GateEvent[]> {
+  const { data, error } = await supabase
+    .from('gate_events')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1_000);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateEvent[];
+}
+
+export async function listGateCameraCrossingsForUser(userId: string): Promise<GateCameraCrossing[]> {
+  const { data, error } = await supabase
+    .from('gate_camera_crossings')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1_000);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateCameraCrossing[];
+}
+
+export async function listGateAlertsForUser(userId: string): Promise<GateAlert[]> {
+  const { data, error } = await supabase
+    .from('gate_alerts')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1_000);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateAlert[];
+}
+
+export async function listRecentGateLiveTracks(sessionId: string, ageMs = 10_000): Promise<GateLiveTrack[]> {
+  const cutoff = new Date(Date.now() - ageMs).toISOString();
+  const { data, error } = await supabase
+    .from('gate_live_tracks')
+    .select('session_id,user_id,tracking_id,species_detected,confidence,last_seen_at')
+    .eq('session_id', sessionId)
+    .gte('last_seen_at', cutoff)
+    .order('last_seen_at', { ascending: false })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as GateLiveTrack[];
+}
+
+export async function recordGateCameraCrossing(input: {
+  sessionId: string;
+  crossingKey: string;
+  trackingId: string;
+  species: 'goat' | 'sheep';
+  direction: GateDirection;
+  confidence: number;
+  movementObservation: GateEvent['movement_observation'];
+}): Promise<{ success: boolean; duplicate: boolean; crossing_id: string | null }> {
+  const { data, error } = await supabase.rpc('record_gate_camera_crossing', {
+    p_session_id: input.sessionId,
+    p_crossing_key: input.crossingKey,
+    p_tracking_id: input.trackingId,
+    p_species_detected: input.species,
+    p_direction: input.direction,
+    p_confidence: input.confidence,
+    p_movement_observation: input.movementObservation,
+  });
+  return requireData<{ success: boolean; duplicate: boolean; crossing_id: string | null }>(data, error);
+}
+
+export async function syncGateLiveTracks(
+  sessionId: string,
+  tracks: Array<{ trackingId: string; species: 'goat' | 'sheep'; confidence: number }>,
+): Promise<void> {
+  const { error } = await supabase.rpc('sync_gate_live_tracks', {
+    p_session_id: sessionId,
+    p_tracks: tracks,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function clearGateLiveTracks(sessionId: string): Promise<void> {
+  const { error } = await supabase.rpc('clear_gate_live_tracks', { p_session_id: sessionId });
+  if (error) throw new Error(error.message);
+}
+
+export async function getGateSessionSummary(sessionId: string): Promise<GateSessionSummary> {
+  const { data, error } = await supabase.rpc('get_gate_session_summary', {
+    p_session_id: sessionId,
+  });
+  return requireData<GateSessionSummary>(data, error);
+}
+
+export async function getGateCameraMetrics(sessionId: string): Promise<GateCameraMetrics> {
+  const { data, error } = await supabase.rpc('get_gate_camera_metrics', {
+    p_session_id: sessionId,
+  });
+  return requireData<GateCameraMetrics>(data, error);
 }
 
 export async function listGateAlerts(sessionId: string): Promise<GateAlert[]> {
@@ -167,6 +351,7 @@ export async function recordGateMovement(input: {
   species: 'goat' | 'sheep';
   confidence: number;
   trackingId: string;
+  movementObservation: GateEvent['movement_observation'];
 }): Promise<{ success: boolean; duplicate: boolean; event_id: string }> {
   const { data, error } = await supabase.rpc('record_gate_movement', {
     p_session_id: input.sessionId,
@@ -175,6 +360,7 @@ export async function recordGateMovement(input: {
     p_species_detected: input.species,
     p_confidence: input.confidence,
     p_tracking_id: input.trackingId,
+    p_movement_observation: input.movementObservation,
   });
   return requireData<{ success: boolean; duplicate: boolean; event_id: string }>(data, error);
 }

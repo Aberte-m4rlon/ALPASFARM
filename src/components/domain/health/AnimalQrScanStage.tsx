@@ -158,7 +158,7 @@ export function AnimalQrScanStage({
         >
           <ArrowLeft size={18} /> Bumalik
         </button>
-        <div style={{ fontWeight: 800, fontSize: 14 }}>AI Health Scanner</div>
+        <div style={{ fontWeight: 800, fontSize: 14 }}>Camera Monitoring</div>
         <span style={{ width: 72 }} />
       </header>
 

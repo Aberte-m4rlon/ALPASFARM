@@ -493,7 +493,7 @@ export function AnimalHealthDashboard({
                 fontWeight: 700,
               }}
             >
-              <HeartPulse size={16} /> Araw-araw na Pagsusuri
+              <HeartPulse size={16} /> Buksan ang Camera Monitoring
             </Button>
 
             <Button
@@ -654,7 +654,7 @@ export function AnimalHealthDashboard({
             gap: 6,
           }}
         >
-          <HeartPulse size={16} /> Mga Health Check ({filteredAssessments.length})
+          <HeartPulse size={16} /> Mga Dating Pagsusuri ({filteredAssessments.length})
         </button>
 
         <button
@@ -740,9 +740,9 @@ export function AnimalHealthDashboard({
           {filteredAssessments.length === 0 ? (
             <div style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--text-secondary, #6b7280)' }}>
               <HeartPulse size={36} color="#9ca3af" style={{ margin: '0 auto 8px' }} />
-              <p style={{ fontWeight: 600, margin: '0 0 4px' }}>Walang naitalang Health Check sa napiling filter.</p>
+              <p style={{ fontWeight: 600, margin: '0 0 4px' }}>Walang dating pagsusuri sa napiling filter.</p>
               <Button type="button" variant="primary" onClick={onOpenAssessmentModal} style={{ marginTop: 8, backgroundColor: '#238B45', color: '#fff' }}>
-                Magsagawa ng Health Check
+                Buksan ang Camera Monitoring
               </Button>
             </div>
           ) : (

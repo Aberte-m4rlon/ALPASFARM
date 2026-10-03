@@ -5,6 +5,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFarmData } from '../lib/useFarmData';
 import { useAllScreenings } from '../lib/useCameraScreenings';
+import { useGateMonitoringSummary } from '../lib/useGateMonitoringSummary';
 import {
   type MyAIConversation, type MyAIMessage, type AIStatus,
   checkAIStatus, buildFarmContext, streamChat,
@@ -22,6 +23,7 @@ function getStatusDot(s: AIStatus) {
 export function FloatingAICloud() {
   const farmData = useFarmData();
   const { screenings: cameraScreenings } = useAllScreenings();
+  const gateMonitoring = useGateMonitoringSummary();
 
   // Panel State
   const [open, setOpen] = useState(false);
@@ -39,6 +41,7 @@ export function FloatingAICloud() {
 
   const abortRef = useRef<AbortController | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const handleSendRef = useRef<(text: string, image?: string) => Promise<void>>(async () => undefined);
 
   // Status Polling
   const checkStatus = useCallback(async () => {
@@ -61,7 +64,7 @@ export function FloatingAICloud() {
       setOpen(true);
       if (customEvent.detail?.prompt || customEvent.detail?.image) {
         setTimeout(() => {
-          handleSend(customEvent.detail.prompt || '', customEvent.detail.image);
+          void handleSendRef.current(customEvent.detail.prompt || '', customEvent.detail.image);
         }, 300);
       }
     };
@@ -72,7 +75,7 @@ export function FloatingAICloud() {
       window.removeEventListener('alpas:open-ai-cloud', handleOpen);
       window.removeEventListener('alpas:consult-vet-ai', handleConsult);
     };
-  }, [conversations, activeId, aiStatus, farmData, cameraScreenings]);
+  }, []);
 
   // Persist Conversations
   useEffect(() => {
@@ -145,7 +148,21 @@ export function FloatingAICloud() {
     );
 
     const ctx = !farmData.loading
-      ? buildFarmContext({ ...farmData, cameraScreenings }, msg || 'Image Analysis')
+      ? buildFarmContext({
+          ...farmData,
+          cameraScreenings,
+          gateMonitoring: {
+            session: gateMonitoring.session,
+            summary: gateMonitoring.summary,
+            events: gateMonitoring.events,
+            crossings: gateMonitoring.crossings,
+            cameraMetrics: gateMonitoring.cameraMetrics,
+            liveTracks: gateMonitoring.liveTracks,
+            alerts: gateMonitoring.alerts,
+            available: gateMonitoring.available,
+            loading: gateMonitoring.loading,
+          },
+        }, msg || 'Image Analysis')
       : '';
 
     const sys = ctx
@@ -207,6 +224,10 @@ export function FloatingAICloud() {
     setStreaming(false);
     abortRef.current = null;
   };
+
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  }, [handleSend]);
 
   return (
     <>

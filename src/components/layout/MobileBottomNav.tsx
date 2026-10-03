@@ -39,8 +39,8 @@ export function MobileBottomNav({ role, getBadge }: MobileBottomNavProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Completely remove bottom navigation when inside the AI Health Scanner
-  if (location.pathname === '/camera-screening' || isCameraActive) {
+  // Give the unified camera preview the full mobile viewport height.
+  if (location.pathname === '/camera-screening' || location.pathname === '/livestock-monitoring' || isCameraActive) {
     return null;
   }
 

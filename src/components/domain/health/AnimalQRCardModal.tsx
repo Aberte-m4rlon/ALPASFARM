@@ -166,7 +166,7 @@ export function AnimalQRCardModal({
           ${animal.species === 'Goat' ? 'Kambing' : 'Tupa'} · ${animal.breed || 'Standard'} · ${animal.sex === 'Female' ? 'Babae' : 'Lalaki'}
         </div>
         <div class="notice">
-          I-scan sa AI Health Scanner para makilala ang hayop bago ang health check.
+          I-scan sa Camera Monitoring para makilala ang hayop at maitala ang pagdaan sa gate.
         </div>
       </div>
     </body></html>`);
@@ -310,7 +310,7 @@ export function AnimalQRCardModal({
           </div>
 
           <div style={{ marginTop: 16, fontSize: 12, color: 'var(--text-secondary, #6b7280)', maxWidth: 320 }}>
-            Ilakip ang QR code sa ear tag o card. I-scan ito sa AI Health Scanner para awtomatikong makilala ang hayop.
+            Ilakip ang QR code sa ear tag o card. I-scan ito sa Camera Monitoring para ma-verify ang hayop sa gate.
           </div>
         </div>
 

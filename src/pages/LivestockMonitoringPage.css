@@ -95,7 +95,7 @@
 
 .gate-stats-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 .gate-stat-tile {
@@ -130,6 +130,13 @@
   margin-top: 5px;
   color: var(--gate-muted);
   font-size: 10.5px;
+  line-height: 1.25;
+}
+.gate-stat-tile div small {
+  display: block;
+  margin-top: 4px;
+  color: #526359;
+  font-size: 9px;
   line-height: 1.25;
 }
 
@@ -207,6 +214,53 @@
 .gate-video-mounted canvas, .gate-video-mounted img { display: none !important; }
 .gate-video-mounted #qr-shaded-region { border-color: rgba(255,255,255,.78) !important; }
 .gate-video-hidden { display: none; }
+.gate-entry-line {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  left: 0;
+  border-top: 2px dashed rgba(255, 255, 255, .9);
+  pointer-events: none;
+}
+.gate-entry-line span {
+  position: absolute;
+  top: -13px;
+  right: 9px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #f0ad2e;
+  color: #1d271f;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: .04em;
+}
+.gate-track-box {
+  position: absolute;
+  z-index: 2;
+  min-width: 48px;
+  min-height: 38px;
+  border: 2px solid #61d98b;
+  border-radius: 7px;
+  background: rgba(21, 128, 61, .08);
+  pointer-events: none;
+}
+.gate-track-box.has-observation { border-color: #f4bd4b; background: rgba(180, 83, 9, .12); }
+.gate-track-box strong, .gate-track-box span {
+  position: absolute;
+  left: -2px;
+  max-width: 170px;
+  overflow: hidden;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(13, 27, 18, .88);
+  color: white;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+}
+.gate-track-box strong { top: -22px; font-weight: 800; }
+.gate-track-box span { bottom: -22px; color: #d8f5df; }
+.gate-track-box.has-observation span { color: #ffe3a0; }
 .gate-camera-placeholder {
   display: flex;
   flex-direction: column;
@@ -278,20 +332,28 @@
 }
 .gate-qr-icon.is-verified { background: #e8f6ed; color: #13713a; }
 .gate-qr-icon.is-error { background: #fff0ed; color: #b42318; }
+.gate-qr-animal-photo {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  object-fit: cover;
+  background: #eff8f1;
+}
 .gate-qr-copy { min-width: 0; flex: 1; }
 .gate-qr-copy strong, .gate-qr-copy span { display: block; }
 .gate-qr-copy strong { overflow-wrap: anywhere; font-size: 12px; }
 .gate-qr-copy span { margin-top: 3px; color: var(--gate-muted); font-size: 10px; }
-.gate-direction-row {
+.gate-gate-config {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 10px;
   margin: 14px 0;
 }
-.gate-direction-row > div:first-child strong, .gate-direction-row > div:first-child span { display: block; }
-.gate-direction-row > div:first-child strong { font-size: 12px; }
-.gate-direction-row > div:first-child span { margin-top: 3px; color: var(--gate-muted); font-size: 10px; }
+.gate-gate-config > div:first-child strong, .gate-gate-config > div:first-child span { display: block; }
+.gate-gate-config > div:first-child strong { font-size: 12px; }
+.gate-gate-config > div:first-child span { margin-top: 3px; color: var(--gate-muted); font-size: 10px; line-height: 1.4; }
+.gate-gate-config input[type="range"] { width: 100%; accent-color: var(--gate-green); }
 .gate-direction-switch {
   display: flex;
   flex: 0 0 auto;
@@ -515,13 +577,14 @@
   .gate-stat-icon { width: 31px; height: 31px; flex-basis: 31px; border-radius: 10px; }
   .gate-stat-tile strong { font-size: 18px; }
   .gate-stat-tile div span { font-size: 9px; }
+  .gate-stat-tile div small { font-size: 8px; }
   .gate-side-column { display: flex; }
   .gate-video-frame { min-height: 230px; aspect-ratio: 4 / 3; }
   .gate-camera-status-row { flex-direction: column; align-items: flex-start; gap: 7px; }
   .gate-qr-result { flex-wrap: wrap; }
   .gate-qr-copy { flex-basis: calc(100% - 50px); }
   .gate-qr-result > button { flex: 1 1 auto; }
-  .gate-direction-row { align-items: flex-start; flex-direction: column; }
+  .gate-gate-config { align-items: stretch; }
   .gate-direction-switch { width: 100%; }
   .gate-direction-switch button { justify-content: center; flex: 1; }
   .gate-event-time { font-size: 9px; }

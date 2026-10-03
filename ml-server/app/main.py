@@ -35,6 +35,7 @@ from app.species_detector import (
     SpeciesModelUnavailable,
     decode_image,
     detect as detect_goat_sheep,
+    load_species_model,
     model_status as goat_sheep_model_status,
     verify_species_api_key,
 )
@@ -61,6 +62,11 @@ app.add_middleware(
 
 # Background model loading — non-blocking so Cloud Run health check passes immediately
 def _load_model_background():
+    try:
+        load_species_model()
+        logger.info("Strict goat/sheep detector loaded in background.")
+    except SpeciesModelUnavailable as e:
+        logger.info("Strict goat/sheep detector is unavailable: %s", e)
     try:
         loader = ModelLoader()
         loader.load_model()
@@ -100,7 +106,13 @@ async def health():
 
 @app.get("/api/v1/detect/health")
 async def species_detector_health():
-    """Health state for the strict goat/sheep detector; no fallback model is reported as ready."""
+    """Load and report only the configured goat/sheep detector; no fallback is reported as ready."""
+    model = goat_sheep_model_status()
+    if model["weights_present"] and not model["model_loaded"]:
+        try:
+            await run_in_threadpool(load_species_model)
+        except SpeciesModelUnavailable:
+            pass
     model = goat_sheep_model_status()
     return {
         "status": "ready" if model["model_loaded"] else "model_unavailable",

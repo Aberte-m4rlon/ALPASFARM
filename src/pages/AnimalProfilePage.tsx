@@ -40,12 +40,13 @@ import {
   HeartPulse,
   Stethoscope,
   ClipboardList,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { buildAnimalQrPayload } from '../lib/animalQr';
 import type { Animal, HealthStatus, Species, Sex, TreatmentStatus, TreatmentUsageType } from '../types';
 import { consumeInventoryStock, isItemExpired } from '../lib/inventoryOperations';
-import { CameraScreeningModal } from '../components/CameraScreeningModal';
 import { useAnimalScreenings } from '../lib/useCameraScreenings';
 import {
   MedicationTreatmentModal,
@@ -82,6 +83,12 @@ function StatRow({ label, value, valueStyle }: { label: string; value: React.Rea
       </span>
     </div>
   );
+}
+
+function formatCameraHistoryTime(value: string | null | undefined): string {
+  if (!value) return 'Wala pang tala';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Wala pang tala' : new Intl.DateTimeFormat('fil-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
 // ─── Glass Card ───────────────────────────────────────────────────────────────
@@ -165,10 +172,16 @@ export function AnimalProfilePage() {
   const [treatmentManagementModalOpen, setTreatmentManagementModalOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [cameraScreeningOpen, setCameraScreeningOpen] = useState(false);
   const [administerModalOpen, setAdministerModalOpen] = useState(false);
   const [scanLightboxUrl, setScanLightboxUrl] = useState<string | null>(null);
   const [scanLightboxRecord, setScanLightboxRecord] = useState<any>(null);
+  const [cameraHistory, setCameraHistory] = useState<Array<{
+    id: string;
+    direction: 'entry' | 'exit';
+    movement_observation?: 'normal' | 'slow_approach' | 'prolonged_stop';
+    created_at: string;
+  }>>([]);
+  const [cameraHistoryState, setCameraHistoryState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
 
   const [editForm, setEditForm] = useState({
     tag_id: '', name: '', species: 'Goat' as Species, breed: '', sex: 'Female' as Sex,
@@ -188,6 +201,46 @@ export function AnimalProfilePage() {
   }, [farmData.sales, id]);
   const isSold = Boolean(animalSale || animal?.status === 'Sold' || animal?.is_sold || animal?.archived);
 
+  useEffect(() => {
+    if (!animal?.id || !user?.id) {
+      setCameraHistory([]);
+      setCameraHistoryState('ready');
+      return;
+    }
+    let cancelled = false;
+    setCameraHistoryState('loading');
+    void supabase.from('gate_events')
+      .select('id,direction,movement_observation,created_at')
+      .eq('animal_id', animal.id)
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(10)
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          setCameraHistoryState('unavailable');
+          return;
+        }
+        setCameraHistory((data ?? []) as typeof cameraHistory);
+        setCameraHistoryState('ready');
+      });
+    const channel = supabase.channel('animal-camera-history-' + animal.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gate_events', filter: 'animal_id=eq.' + animal.id }, () => {
+        void supabase.from('gate_events')
+          .select('id,direction,movement_observation,created_at')
+          .eq('animal_id', animal.id)
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(10)
+          .then(({ data }) => { if (!cancelled && data) setCameraHistory(data as typeof cameraHistory); });
+      })
+      .subscribe();
+    return () => {
+      cancelled = true;
+      void supabase.removeChannel(channel);
+    };
+  }, [animal?.id, user?.id]);
+
   const growth = useMemo(() => calculateGrowth(animalWeights, farmData.settings?.target_weight_kg ?? 40), [animalWeights, farmData.settings]);
   const breedingAssessment = useMemo(() => {
     if (!animal || !farmData.settings) return null;
@@ -196,7 +249,7 @@ export function AnimalProfilePage() {
   }, [animal, animalBreedings, farmData.settings]);
 
   // Keep camera screening hook active in background
-  const { screenings: animalScreenings, refresh: refreshScreenings } = useAnimalScreenings(animal?.id ?? null);
+  const { screenings: animalScreenings } = useAnimalScreenings(animal?.id ?? null);
 
   const animalInventoryUsage = useMemo(() => {
     return farmData.inventoryTransactions
@@ -465,7 +518,7 @@ export function AnimalProfilePage() {
           <div class="name">${animal.name}</div>
           <div class="tag">${animal.tag_id}</div>
           <div class="meta">${animal.species === 'Goat' ? 'Kambing' : 'Tupa'}${animal.breed ? ` · ${animal.breed}` : ''} · ${animal.sex === 'Female' ? 'Babae' : 'Lalaki'}</div>
-          <div class="hint">I-scan ang QR code na ito sa AI Health Scanner para makilala ang hayop.</div>
+          <div class="hint">I-scan ang eartag QR sa Camera Monitoring para makumpirma ang pagdaan ng hayop.</div>
         </div>
       </body></html>`);
       win.document.close();
@@ -608,7 +661,7 @@ export function AnimalProfilePage() {
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
                   <ActionBtn icon={<QrCode size={14} />} label="QR" onClick={() => setAnimalQRModalOpen(true)} variant="neutral" />
                   {!isSold && (
-                    <ActionBtn icon={<Camera size={14} />} label="Health Check" onClick={() => setCameraScreeningOpen(true)} variant="green" />
+                    <ActionBtn icon={<Camera size={14} />} label="Camera Monitoring" onClick={() => navigate('/livestock-monitoring')} variant="green" />
                   )}
                   {!isSold && (
                     <ActionBtn icon={<Pencil size={14} />} label="I-edit" onClick={() => setEditOpen(true)} variant="neutral" />
@@ -771,7 +824,7 @@ export function AnimalProfilePage() {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <StatRow label="Huling Health Check" value={hulingCheckDate} />
+              <StatRow label="Huling Tala sa Kalusugan" value={hulingCheckDate} />
                 <StatRow
                   label="Kasalukuyang Gamot"
                   value={activeMedicine ? activeMedicine.name : 'Wala'}
@@ -839,7 +892,7 @@ export function AnimalProfilePage() {
               <CardTitle icon={Activity} title="Kalusugan at Mga Paalala" />
               {!isSold && (
                 <button
-                  onClick={() => setCameraScreeningOpen(true)}
+                  onClick={() => navigate('/livestock-monitoring')}
                   style={{
                     width: '100%',
                     padding: '10px',
@@ -858,7 +911,7 @@ export function AnimalProfilePage() {
                     boxShadow: '0 4px 14px rgba(35,139,69,0.3)',
                   }}
                 >
-                  <Camera size={15} /> Health Check
+                  <Camera size={15} /> Camera Monitoring
                 </button>
               )}
 
@@ -898,6 +951,34 @@ export function AnimalProfilePage() {
               </p>
             </GlassCard>
 
+            <GlassCard gridSpan={3}>
+              <CardTitle icon={Camera} title="Kasaysayan sa Camera Monitoring" />
+              <StatRow label="Huling nakita at nakilala" value={formatCameraHistoryTime(animal.camera_last_seen_at)} />
+              <StatRow label="Huling QR ng eartag" value={formatCameraHistoryTime(animal.camera_last_qr_at)} />
+              {cameraHistoryState === 'loading' ? (
+                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Kinukuha ang pinakahuling tala…</p>
+              ) : cameraHistoryState === 'unavailable' ? (
+                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Hindi mabuksan ang camera history. Tiyaking nailapat ang camera history migration sa Supabase.</p>
+              ) : cameraHistory.length === 0 ? (
+                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Wala pang naitalang pagdaan sa gate camera.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  {cameraHistory.map((event) => (
+                    <div key={event.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: '1px solid var(--border-light)' }}>
+                      {event.direction === 'entry' ? <LogIn size={16} color="#238B45" /> : <LogOut size={16} color="#D97706" />}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <strong style={{ display: 'block', fontSize: 12 }}>{event.direction === 'entry' ? 'Nakabalik sa kulungan' : 'Lumabas sa gate'}</strong>
+                        <span style={{ display: 'block', marginTop: 2, color: 'var(--text-secondary)', fontSize: 11 }}>
+                          {event.movement_observation === 'prolonged_stop' ? 'Matagal na paghinto habang dumadaan · ipa-check ang hayop' : event.movement_observation === 'slow_approach' ? 'Mabagal ang galaw malapit sa gate · obserbahan' : 'Walang naitalang hindi pangkaraniwang paghinto'}
+                        </span>
+                      </div>
+                      <time style={{ flex: '0 0 auto', color: 'var(--text-secondary)', fontSize: 10 }}>{formatCameraHistoryTime(event.created_at)}</time>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </GlassCard>
+
           </div>
         )}
 
@@ -907,7 +988,7 @@ export function AnimalProfilePage() {
             {/* Real-time Comprehensive Animal Health Timeline */}
             <AnimalHealthTimeline
               animal={animal}
-              onOpenAssessmentModal={() => setCameraScreeningOpen(true)}
+              onOpenAssessmentModal={() => navigate('/livestock-monitoring')}
               onOpenCaseModal={() => setHealthCaseModalOpen(true)}
               onOpenTreatmentModal={() => setTreatmentManagementModalOpen(true)}
             />
@@ -926,10 +1007,10 @@ export function AnimalProfilePage() {
                 {!isSold && (
                   <button
                     className="btn btn-secondary btn-sm"
-                    onClick={() => setCameraScreeningOpen(true)}
+                    onClick={() => navigate('/livestock-monitoring')}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
                   >
-                    <Camera size={15} /> Camera Screening
+                    <Camera size={15} /> Camera Monitoring
                   </button>
                 )}
               </div>
@@ -969,14 +1050,14 @@ export function AnimalProfilePage() {
               <div className="empty-state">
                 <div className="es-icon"><HeartPulse size={24} /></div>
                 <h4>Bago ang {speciesLabel.toLowerCase()}ng ito o wala pang health record</h4>
-                <p>Magsagawa ng Health Check gamit ang camera o magtala ng manu-manong pagsusuri.</p>
+                <p>Para sa aktuwal na camera check, buksan ang Camera Monitoring. Walang hulang resulta na ilalagay sa health history.</p>
                 {!isSold && (
                   <button
                     className="btn btn-primary"
                     style={{ marginTop: 12 }}
-                    onClick={() => setCameraScreeningOpen(true)}
+                    onClick={() => navigate('/livestock-monitoring')}
                   >
-                    <Camera size={14} /> Magsagawa ng Health Check
+                    <Camera size={14} /> Buksan ang Camera Monitoring
                   </button>
                 )}
               </div>
@@ -1531,7 +1612,7 @@ export function AnimalProfilePage() {
             <div style={{ textAlign: 'center' }}>
               <p style={{ fontWeight: 800, fontSize: 16, margin: '0 0 2px' }}>{animal.name}</p>
               <p style={{ color: 'var(--color-primary, #238B45)', fontSize: 13, fontWeight: 600, margin: 0 }}>{animal.tag_id}</p>
-              <p style={{ color: 'var(--color-text-secondary, #64748B)', fontSize: 12, marginTop: 6 }}>I-scan sa AI Health Scanner para makilala ang hayop bago ang health check.</p>
+              <p style={{ color: 'var(--color-text-secondary, #64748B)', fontSize: 12, marginTop: 6 }}>I-scan ang eartag QR sa Camera Monitoring para makumpirma ang pagdaan sa gate.</p>
             </div>
           </div>
         </ModalBody>
@@ -1657,41 +1738,6 @@ export function AnimalProfilePage() {
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(false)}
       />
-
-      {/* ── Camera Screening Modal (Cleaned result, no technical scores) ── */}
-      {cameraScreeningOpen && (
-        <CameraScreeningModal
-          animalId={animal.id}
-          animalName={animal.name}
-          animalTag={animal.tag_id}
-          animal={animal}
-          farmContext={{
-            heartRate: animal.current_heart_rate ?? undefined,
-            weightKg: animal.weight_kg ? Number(animal.weight_kg) : undefined,
-            previousWeightKg: animalWeights.length > 1
-              ? Number(animalWeights.sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime())[1]?.weight_kg)
-              : undefined,
-            healthStatus: animal.health_status,
-            healthRiskScore: animal.health_risk_score,
-            lastHealthRecordDaysAgo: animalHealth.length > 0
-              ? Math.round((Date.now() - new Date(animalHealth[0].record_date).getTime()) / 86400000)
-              : undefined,
-            recentIllnesses: animalHealth
-              .filter((r) => (r as any).detected_conditions)
-              .slice(0, 3)
-              .map((r) => (r as any).detected_conditions!)
-              .filter(Boolean),
-            vaccinationStatus: animal.vaccination_status,
-            ageMonths: animal.date_of_birth
-              ? Math.floor((Date.now() - new Date(animal.date_of_birth).getTime()) / (30 * 86400000))
-              : undefined,
-            sex: animal.sex,
-            breedingStatus: animal.breeding_status,
-          }}
-          onClose={() => setCameraScreeningOpen(false)}
-          onSaved={() => { refreshScreenings(); farmData.refresh(); setCameraScreeningOpen(false); }}
-        />
-      )}
 
       {/* ── Administer Medicine / Inventory Modal ── */}
       <MedicationTreatmentModal

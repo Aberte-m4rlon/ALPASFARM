@@ -59,7 +59,6 @@ import type { HealthRecord, Animal, TreatmentStatus, TreatmentUsageType, HealthS
 import { isMedicineCategory, isDewormerCategory, isSupplementCategory, consumeInventoryStock, isItemExpired } from '../lib/inventoryOperations';
 import {
   MedicationTreatmentModal,
-  CameraFirstHealthModal,
   HealthScanThumbnail,
   HealthScanLightboxModal,
   HealthScanDetailImageCard,
@@ -229,10 +228,6 @@ export function HealthPage() {
   const [dewormingModalOpen, setDewormingModalOpen] = useState(false);
   const [selectedAnimalForSuite, setSelectedAnimalForSuite] = useState<string | undefined>(undefined);
 
-  // Modal State
-  const [modalOpen, setModalOpen] = useState(false);
-  const [selectedAnimalId, setSelectedAnimalId] = useState<string>('');
-
   // Filters & UI State
   const [fRisk, setFRisk] = useState<string>('All');
   const [fAnimal, setFAnimal] = useState<string>('All');
@@ -385,11 +380,10 @@ export function HealthPage() {
       .sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime());
   }, [farmData.healthRecords, farmData.animals, fRisk, fAnimal, searchQuery]);
 
-  // Open Camera-First Health Check Modal
+  // Keep the existing clinical record and treatment tools, but route every
+  // former camera-check action to the unified Camera Monitoring page.
   const openPredictionModal = (preselectedAnimalId?: string) => {
-    const idToSelect = preselectedAnimalId || '';
-    setSelectedAnimalId(idToSelect);
-    setModalOpen(true);
+    navigate('/livestock-monitoring', { state: preselectedAnimalId ? { animalId: preselectedAnimalId } : undefined });
   };
 
   const location = useLocation();
@@ -398,7 +392,7 @@ export function HealthPage() {
     if (params.get('action') === 'add' || params.get('action') === 'check') {
       const qAnimal = params.get('animalId') || undefined;
       openPredictionModal(qAnimal);
-      navigate(location.pathname, { replace: true });
+      navigate('/livestock-monitoring', { replace: true });
     }
   }, [location.search]);
 
@@ -553,9 +547,9 @@ export function HealthPage() {
             <HeartPulse size={22} color="#238B45" />
           </div>
           <div>
-            <h1 className="health-page-title">Health Monitoring</h1>
+            <h1 className="health-page-title">Kalusugan at Gamot</h1>
             <p className="health-page-subtitle">
-              Subaybayan ang kalagayan ng bawat kambing at tupa.
+              Mga naitalang tala, gamutan, at paalala para sa bawat kambing at tupa.
             </p>
           </div>
         </div>
@@ -582,20 +576,20 @@ export function HealthPage() {
           }}
         >
           <HeartPulse size={18} />
-          <span>Animal Health Management System</span>
+          <span>Talaan at Gamutan</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setHealthSuiteTab('camera_logs')}
+          onClick={() => navigate('/livestock-monitoring')}
           style={{
             padding: '10px 18px',
             borderRadius: '10px',
             fontSize: 14,
             fontWeight: 700,
             border: 'none',
-            backgroundColor: healthSuiteTab === 'camera_logs' ? '#238B45' : 'var(--surface-muted, #f3f4f6)',
-            color: healthSuiteTab === 'camera_logs' ? '#ffffff' : 'var(--text-secondary, #4b5563)',
+            backgroundColor: 'var(--surface-muted, #f3f4f6)',
+            color: 'var(--text-secondary, #4b5563)',
             cursor: 'pointer',
             display: 'inline-flex',
             alignItems: 'center',
@@ -604,7 +598,7 @@ export function HealthPage() {
           }}
         >
           <Camera size={18} />
-          <span>Camera Health Check & Logs</span>
+          <span>Camera Monitoring</span>
         </button>
       </div>
 
@@ -636,7 +630,7 @@ export function HealthPage() {
               style={{ flex: '1 1 240px', maxWidth: 360 }}
             >
               <Camera size={18} />
-              <span>Health Check</span>
+              <span>Camera Monitoring</span>
               <ArrowRight size={16} className="scanner-arrow-icon" />
             </button>
           </div>
@@ -794,7 +788,7 @@ export function HealthPage() {
                       onClick={() => openPredictionModal(item.animal.id)}
                     >
                       <Camera size={14} />
-                      <span>Suriin ang Alaga</span>
+                      <span>Buksan ang Camera Monitoring</span>
                     </button>
                   </div>
                 </div>
@@ -808,13 +802,13 @@ export function HealthPage() {
       <div className="quick-actions-section">
         <h2 className="section-title" style={{ marginBottom: 14 }}>Mabilis na Aksyon</h2>
         <div className="quick-actions-grid">
-          {/* Card 1: Record Health Check */}
+          {/* Camera gate monitoring is the only camera-based animal check. */}
           <div className="action-card" onClick={() => openPredictionModal()}>
             <div className="action-card-icon icon-green">
-              <Stethoscope size={22} color="#238B45" />
+              <Camera size={22} color="#238B45" />
             </div>
-            <div className="action-card-title">Magsagawa ng Health Check</div>
-            <div className="action-card-desc">I-scan ang kambing o tupa gamit ang camera para sa mabilis na health check</div>
+            <div className="action-card-title">Buksan ang Camera Monitoring</div>
+            <div className="action-card-desc">Subaybayan ang pagdaan sa gate at kilalanin ang hayop sa QR eartag</div>
             <div className="action-card-arrow">
               <ArrowUpRight size={16} />
             </div>
@@ -856,7 +850,7 @@ export function HealthPage() {
               <FileBarChart size={22} color="#238B45" />
             </div>
             <div className="action-card-title">Mga Ulat sa Kalusugan</div>
-            <div className="action-card-desc">Bumuo ng diagnostic summaries at clinical export</div>
+            <div className="action-card-desc">I-export ang mga naitalang health record at gamutan</div>
             <div className="action-card-arrow">
               <ArrowUpRight size={16} />
             </div>
@@ -1054,19 +1048,6 @@ export function HealthPage() {
       </div>
 
       {/* ── 8. CAMERA-FIRST HEALTH CHECK SCANNER MODAL ── */}
-      <CameraFirstHealthModal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        farmAnimals={farmData.animals}
-        inventory={farmData.inventory}
-        currentUserId={user?.id}
-        isSuperAdmin={isSuperAdmin}
-        preselectedAnimalId={selectedAnimalId}
-        onSuccess={() => {
-          farmData.refresh();
-        }}
-      />
-
 
       
       {/* ── 7.1 HEALTH ASSESSMENT LOG DETAILS MODAL ── */}

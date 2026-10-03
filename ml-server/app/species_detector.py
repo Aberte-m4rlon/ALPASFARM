@@ -6,7 +6,18 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
+
+if load_dotenv:
+    load_dotenv()
+
 from PIL import Image, ImageOps, UnidentifiedImageError
+
+# Keep Pillow's strict opener before Ultralytics adds its optional HEIF fallback.
+_PIL_IMAGE_OPEN = Image.open
 
 logger = logging.getLogger("ml-server.species")
 
@@ -75,6 +86,11 @@ def _load_model():
             raise SpeciesModelUnavailable(_model_error) from error
 
 
+def load_species_model() -> Any:
+    """Load only the configured goat/sheep detector; never substitute weights."""
+    return _load_model()
+
+
 def verify_species_api_key(candidate: str | None) -> None:
     expected = os.getenv("SPECIES_API_KEY", "")
     if not expected:
@@ -91,14 +107,14 @@ def decode_image(contents: bytes, content_type: str | None) -> Image.Image:
         raise InvalidImage("Image is empty or exceeds the upload limit.")
 
     try:
-        with Image.open(BytesIO(contents)) as source:
+        with _PIL_IMAGE_OPEN(BytesIO(contents)) as source:
             if source.format not in accepted_formats:
                 raise InvalidImage("Image content does not match its declared file type.")
             width, height = source.size
             if width < 1 or height < 1 or width * height > MAX_IMAGE_PIXELS:
                 raise InvalidImage("Image dimensions are invalid or too large.")
             source.verify()
-        with Image.open(BytesIO(contents)) as source:
+        with _PIL_IMAGE_OPEN(BytesIO(contents)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             image.load()
             return image

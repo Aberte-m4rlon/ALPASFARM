@@ -147,14 +147,14 @@ export function MoreMenuSheet({ isOpen, onClose, role, getBadge }: MoreMenuSheet
     menuItems = [
       {
         to: '/health',
-        label: 'Health Monitoring',
-        description: 'Subaybayan ang kalagayan ng bawat kambing at tupa',
+        label: 'Kalusugan at Gamot',
+        description: 'Mga naitalang tala, gamutan, at paalala',
         icon: <HeartPulse size={20} color="#238B45" />,
       },
       {
-        to: '/health?action=check',
-        label: 'AI Health Scanner',
-        description: 'Itutok ang camera sa kambing o tupa para sa screening',
+        to: '/livestock-monitoring',
+        label: 'Camera Monitoring',
+        description: 'Kilalanin ang kambing at tupa habang dumadaan sa gate',
         icon: <Camera size={20} color="#238B45" />,
         highlight: true,
       },

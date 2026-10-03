@@ -28,7 +28,7 @@ export interface NavItemConfig {
 /**
  * Get clean role-specific navigation list
  * Follows exact sequence:
- * MAIN: Buod ng Bukid, Kambing at Tupa, Health Monitoring, Breeding, Timbang, Mga Bakuna, Farm Inventory
+ * MAIN: Buod ng Bukid, Kambing at Tupa, Kalusugan at Gamot, Camera Monitoring, Breeding, Timbang, Mga Bakuna, Farm Inventory
  * LOWER: Mga Paalala, Mga Ulat, Activity Log
  * BOTTOM: AI Farm Assistant, Mga User (if authorized), Mga Setting
  */
@@ -51,13 +51,13 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
       },
       {
         to: '/health',
-        label: 'Health Monitoring',
+        label: 'Kalusugan at Gamot',
         icon: <HeartPulse size={20} strokeWidth={2.2} />,
         roles: ['super_admin'],
       },
       {
         to: '/livestock-monitoring',
-        label: 'Smart Gate',
+        label: 'Camera Monitoring',
         icon: <ScanLine size={20} strokeWidth={2.2} />,
         roles: ['super_admin'],
       },
@@ -143,13 +143,13 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
       },
       {
         to: '/health',
-        label: 'Health Monitoring',
+        label: 'Kalusugan at Gamot',
         icon: <HeartPulse size={20} strokeWidth={2.2} />,
         roles: ['system_admin'],
       },
       {
         to: '/livestock-monitoring',
-        label: 'Smart Gate',
+        label: 'Camera Monitoring',
         icon: <ScanLine size={20} strokeWidth={2.2} />,
         roles: ['system_admin'],
       },
@@ -229,13 +229,13 @@ export function getNavItemsForRole(role: string | null): NavItemConfig[] {
     },
     {
       to: '/health',
-      label: 'Health Monitoring',
+      label: 'Kalusugan at Gamot',
       icon: <HeartPulse size={20} strokeWidth={2.2} />,
       roles: ['farm_manager'],
     },
     {
       to: '/livestock-monitoring',
-      label: 'Smart Gate',
+      label: 'Camera Monitoring',
       icon: <ScanLine size={20} strokeWidth={2.2} />,
       roles: ['farm_manager'],
     },

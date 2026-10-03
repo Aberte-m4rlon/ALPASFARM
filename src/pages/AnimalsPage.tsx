@@ -327,7 +327,7 @@ export function AnimalsPage() {
         <body style="text-align:center;padding:40px;font-family:sans-serif">
           <h2>${qrAnimal.name} (${qrAnimal.tag_id})</h2>
           <img src="${dataUrl}" />
-          <p>Scan in AI Health Scanner to identify this animal</p>
+          <p>Buksan ang Camera Monitoring para makita at makumpirma ang rehistradong QR ng hayop.</p>
         </body></html>
       `);
       win.document.close();
@@ -852,7 +852,7 @@ export function AnimalsPage() {
                 {qrAnimal?.tag_id}
               </div>
               <p style={{ color: 'var(--color-text-muted, #64748B)', fontSize: '12px', marginTop: 6, margin: 0 }}>
-                I-scan sa AI Health Scanner para makilala ang kambing o tupa.
+                Gamitin ang Camera Monitoring para makilala ang kambing o tupa sa gate.
               </p>
             </div>
           </div>

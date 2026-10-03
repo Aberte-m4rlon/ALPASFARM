@@ -6,6 +6,7 @@ import { Printer, FileBarChart, Download, PawPrint, HeartPulse, Package, DollarS
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
+import { useGateMonitoringHistory } from '../lib/useGateMonitoringHistory';
 
 type ReportType =
   | 'animal'
@@ -18,7 +19,8 @@ type ReportType =
   | 'inventory'
   | 'ledger'
   | 'milk'
-  | 'performance';
+  | 'performance'
+  | 'gate';
 
 const REPORT_LABELS: Record<ReportType, string> = {
   animal: 'Ulat ng Kambing at Tupa',
@@ -32,10 +34,12 @@ const REPORT_LABELS: Record<ReportType, string> = {
   ledger: 'Talaan ng Paggalaw ng Imbentaryo (Ledger)',
   milk: 'Ulat sa Produksyon ng Gatas',
   performance: 'Pangkalahatang Buod ng Bukid',
+  gate: 'Ulat sa Camera Monitoring',
 };
 
 export function ReportsPage() {
   const farmData = useFarmData();
+  const gateHistory = useGateMonitoringHistory();
   const [reportType, setReportType] = useState<ReportType>('animal');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -190,6 +194,96 @@ export function ReportsPage() {
           .filter((r) => inDateRange(r.record_date))
           .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()))
           .map((r) => ({ date: r.record_date, animal: animalName(r.animal_id), yield: r.yield_litres, notes: r.notes }));
+      case 'gate': {
+        const animalsById = new Map(farmData.animals.map((animal) => [animal.id, animal]));
+        const sessionsById = new Map(gateHistory.sessions.map((session) => [session.id, session]));
+        const crossingsBySession = new Map<string, number>();
+        gateHistory.crossings.forEach((crossing) => crossingsBySession.set(crossing.session_id, (crossingsBySession.get(crossing.session_id) ?? 0) + 1));
+        const matches = (animalId: string) => {
+          const animal = animalsById.get(animalId);
+          const haystack = `${animal?.name ?? ''} ${animal?.tag_id ?? ''} ${animalId}`.toLowerCase();
+          return !search || haystack.includes(search.toLowerCase());
+        };
+        const eventRows = gateHistory.events
+          .filter((event) => inDateRange(event.created_at.slice(0, 10)))
+          .filter((event) => matches(event.animal_id))
+          .map((event) => {
+            const animal = animalsById.get(event.animal_id);
+            return {
+              date: event.created_at,
+              event: event.direction === 'entry' ? 'Pagpasok sa gate' : 'Paglabas sa gate',
+              animal: animal?.name ?? 'Hindi na aktibo sa talaan',
+              animal_id: animal?.tag_id ?? event.animal_id,
+              gate: event.gate_id,
+              session: event.session_id,
+              session_expected: sessionsById.get(event.session_id)?.expected_count ?? '—',
+              camera_crossings: crossingsBySession.get(event.session_id) ?? 0,
+              max_visible_tracks: sessionsById.get(event.session_id)?.max_visible_tracks ?? 0,
+              species: event.species_detected === 'goat' ? 'Kambing' : 'Tupa',
+              qr: event.qr_verified ? 'Na-verify' : 'Hindi na-verify',
+              movement: event.movement_observation === 'slow_approach'
+                ? 'Mabagal na paglapit — tingnan ang hayop'
+                : event.movement_observation === 'prolonged_stop'
+                  ? 'Matagal na paghinto — tingnan ang hayop'
+                  : 'Walang naiulat na kakaibang galaw',
+              reference: event.tracking_id ?? '—',
+              status: sessionsById.get(event.session_id)?.status ?? '—',
+            };
+          });
+        const crossingRows = gateHistory.crossings
+          .filter((crossing) => inDateRange(crossing.created_at.slice(0, 10)))
+          .filter((crossing) => matches(crossing.animal_id ?? crossing.tracking_id))
+          .map((crossing) => {
+            const animal = crossing.animal_id ? animalsById.get(crossing.animal_id) : undefined;
+            const session = sessionsById.get(crossing.session_id);
+            return {
+              date: crossing.created_at,
+              event: 'Tumawid sa camera',
+              animal: animal?.name ?? 'Hindi pa nakikilala sa QR',
+              animal_id: animal?.tag_id ?? crossing.tracking_id,
+              gate: crossing.gate_id,
+              session: crossing.session_id,
+              session_expected: session?.expected_count ?? '—',
+              camera_crossings: crossingsBySession.get(crossing.session_id) ?? 0,
+              max_visible_tracks: session?.max_visible_tracks ?? 0,
+              species: crossing.species_detected === 'goat' ? 'Kambing' : 'Tupa',
+              qr: crossing.qr_verified ? 'Na-verify' : 'Wala pang katugmang QR',
+              movement: crossing.movement_observation === 'slow_approach'
+                ? 'Mabagal na paglapit — tingnan ang hayop'
+                : crossing.movement_observation === 'prolonged_stop'
+                  ? 'Matagal na paghinto — tingnan ang hayop'
+                  : 'Walang naiulat na kakaibang galaw',
+              reference: crossing.tracking_id,
+              status: session?.status ?? '—',
+            };
+          });
+        const alertRows = gateHistory.alerts
+          .filter((alert) => inDateRange(alert.created_at.slice(0, 10)))
+          .filter((alert) => matches(alert.animal_id))
+          .map((alert) => {
+            const animal = animalsById.get(alert.animal_id);
+            const session = sessionsById.get(alert.session_id);
+            return {
+              date: alert.created_at,
+              event: alert.alert_type === 'movement_observation'
+                ? 'Obserbasyon sa galaw'
+                : alert.status === 'resolved' ? 'Na-verify pagkatapos ng rescanning' : 'Hindi pa nakumpirma sa loob',
+              animal: animal?.name ?? 'Hindi na aktibo sa talaan',
+              animal_id: animal?.tag_id ?? alert.animal_id,
+              gate: session?.gate_id ?? '—',
+              session: alert.session_id,
+              session_expected: session?.expected_count ?? '—',
+              camera_crossings: crossingsBySession.get(alert.session_id) ?? 0,
+              max_visible_tracks: session?.max_visible_tracks ?? 0,
+              species: animal?.species === 'Sheep' ? 'Tupa' : 'Kambing',
+              qr: '—',
+              movement: alert.message,
+              reference: 'Alert',
+              status: alert.status,
+            };
+          });
+        return [...eventRows, ...crossingRows, ...alertRows].sort((a, b) => b.date.localeCompare(a.date));
+      }
       case 'performance': {
         const totalAnimals = activeAnimals.length;
         const healthy = activeAnimals.filter((a) => a.health_status === 'Healthy').length;
@@ -212,7 +306,7 @@ export function ReportsPage() {
       default:
         return [];
     }
-  }, [reportType, dateFrom, dateTo, search, farmData, activeAnimals]);
+  }, [reportType, dateFrom, dateTo, search, farmData, activeAnimals, gateHistory.sessions, gateHistory.events, gateHistory.crossings, gateHistory.alerts]);
 
   const handlePrint = () => {
     window.print();
@@ -221,8 +315,9 @@ export function ReportsPage() {
   const handleExportCSV = () => {
     if (reportData.length === 0) return;
     const headers = Object.keys(reportData[0] as Record<string, unknown>);
-    const rows = reportData.map((r) => headers.map((h) => String((r as Record<string, unknown>)[h] ?? '')).join(','));
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csvCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const rows = reportData.map((r) => headers.map((h) => csvCell((r as Record<string, unknown>)[h])).join(','));
+    const csv = [headers.map(csvCell).join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -395,6 +490,17 @@ export function ReportsPage() {
         />
       </FilterToolbar>
 
+      {reportType === 'gate' && !gateHistory.available && (
+        <div role="alert" style={{ margin: '12px 0', padding: 12, borderRadius: 10, background: 'rgba(245, 158, 11, 0.12)', color: 'var(--text)' }}>
+          Hindi mabasa ang camera monitoring records. Suriin ang database access o migration bago i-export ang ulat.
+        </div>
+      )}
+      {reportType === 'gate' && gateHistory.sessions[0] && (
+        <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', margin: '8px 0 12px' }}>
+          Hanggang 100 pinakabagong session · nagsimula ang huli {new Date(gateHistory.sessions[0].started_at).toLocaleString('fil-PH')} · inaasahan sa huling session: {gateHistory.sessions[0].expected_count}
+        </p>
+      )}
+
       <Card variant="glass" padding="none">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.08))' }}>
           <div>
@@ -462,6 +568,15 @@ export function ReportsPage() {
                       buyer: 'Bumibili',
                       amount_received: 'Halagang Natanggap',
                       remaining_balance: 'Natitirang Balanse',
+                      event: 'Kaganapan',
+                      qr: 'Pag-verify ng QR',
+                      movement: 'Obserbasyon sa galaw',
+                      reference: 'Reference',
+                      gate: 'Gate ID',
+                      session: 'Monitoring Session',
+                      session_expected: 'Inaasahan sa Session',
+                      camera_crossings: 'Mga Tawid sa Camera',
+                      max_visible_tracks: 'Pinakamaraming Nakita Sabay',
                     };
                     const colName = colMap[h] || (h.charAt(0).toUpperCase() + h.slice(1));
                     return (

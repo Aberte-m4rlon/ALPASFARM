@@ -390,7 +390,7 @@ export const HealthScanLightboxModal: React.FC<{
               }}
             >
               <Camera size={12} />
-              <span>Na-save mula sa Camera Health Check</span>
+              <span>Na-save mula sa dating camera health check</span>
             </div>
           </div>
 

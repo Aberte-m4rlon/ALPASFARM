@@ -4,13 +4,15 @@ This FastAPI service has a strict goat/sheep detection endpoint for a privately 
 
 ## Restore the existing weights
 
-The repo does not contain the requested Colab artifact:
+The original trained weights were found in the adjacent source checkout and copied exactly to this checkout:
 
-`/content/AlpasFarm_Results/AlpasFarm_GoatSheep_V1/weights/best.pt`
+`ml-server/models/best.pt`
 
-Restore that exact trained file from its private artifact storage into `ml-server/models/best.pt`, or set `YOLO_SPECIES_MODEL_PATH` to the secure mounted location. Model files are git-ignored. Do not commit the weights.
+The file metadata identifies YOLO11n (`yolo11n.yaml`) with exactly the `goat` and `sheep` classes. Model files are git-ignored. Do not retrain or commit these weights; production should mount the same private artifact and set `YOLO_SPECIES_MODEL_PATH` to its mounted path.
 
-The current web camera flow uses the repository's existing `public/models/goat_sheep_yolov8n.onnx` detector. The checked-in audit identifies it as a YOLOv8n goat/sheep species detector. It is distinct from the missing `best.pt`; this service will identify its actual class list at load time and only reports ready if those classes are exactly `goat` and `sheep`.
+The Smart Gate camera flow sends frames to this backend and uses these private weights. The separate ONNX asset elsewhere in the repository is not a fallback for the gate. The service reports ready only when the loaded weights contain exactly the `goat` and `sheep` classes.
+
+Real local endpoint inference has been verified on the project's goat and sheep side-view sample images: each produced one correctly classified detection. This confirms model loading and API response behavior, not field-camera accuracy.
 
 ## Local run
 
@@ -65,4 +67,4 @@ Run the available API unit tests with:
 python -m unittest discover -s tests -v
 ```
 
-Real model inference cannot be tested until the original private `best.pt` file is restored.
+In this workspace the configured goat/sheep detector reports loaded weights and exactly the expected classes. The original `best.pt` produced one goat on the checked-in goat side-view sample and one sheep on the sheep side-view sample. The 15 Python unit tests pass. In the separate legacy HTTP suite, health and unauthorized checks pass; the API-key-protected success check is skipped when `API_KEY` is not configured.
