@@ -82,7 +82,7 @@ export function generateAlertSummary(alerts: DailyAlert[], farmName: string = 'A
   }
 
   summary += `${'='.repeat(50)}\n`;
-  summary += `Reply to this message or visit your farm dashboard to take action.\n`;
+  summary += `Reply to this message or visit Goat and Sheep Status (Katayuan ng Kambing at Tupa) to take action.\n`;
 
   return summary;
 }

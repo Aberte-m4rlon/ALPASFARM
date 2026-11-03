@@ -1,8 +1,6 @@
-import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, ShieldCheck } from 'lucide-react';
 import { AlpasLogo } from './AlpasLogo';
-import { AlpasFarmLogo } from '../common/AlpasFarmLogo';
 import { SidebarItem } from './SidebarItem';
 import { AICloudLauncher } from './AICloudLauncher';
 import { getNavItemsForRole } from './navigationConfig';
@@ -29,7 +27,6 @@ export function AppSidebar({
   user,
 }: AppSidebarProps) {
   const navigate = useNavigate();
-  const [isHovered, setIsHovered] = useState(false);
 
   // Dynamic Navigation Items strictly based on active user role
   const navItems = getNavItemsForRole(role);
@@ -56,50 +53,15 @@ export function AppSidebar({
     ? user.email.charAt(0).toUpperCase()
     : 'U';
 
-  // Desktop & Tablet Floating Capsule Navbar with Horizontal Hover Expansion (80px -> 260px)
+  // Desktop and tablet sidebar stays expanded so navigation labels remain visible.
   if (!isMobile) {
     return (
       <aside
-        className={`alpas-sidebar desktop-sidebar ${isHovered ? 'expanded' : ''}`}
+        className="alpas-sidebar desktop-sidebar expanded"
         aria-label="Main Navigation"
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-        onFocus={() => setIsHovered(true)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) {
-            setIsHovered(false);
-          }
-        }}
       >
         <div className="alpas-sidebar-inner">
-          {/* ── Top: ALPASFARM Logo Container (Collapsed: Emblem, Expanded: Full Official Logo) ── */}
-          <div className="alpas-nav-logo-wrap">
-            <button
-              type="button"
-              onClick={() => navigate(role === 'super_admin' ? '/super-admin' : '/dashboard')}
-              className={`alpas-nav-logo-btn ${isHovered ? 'is-expanded' : 'is-collapsed'}`}
-              aria-label="AlpasFarm Dashboard"
-              style={{
-                width: isHovered ? '100%' : 52,
-                justifyContent: isHovered ? 'center' : 'center',
-                padding: isHovered ? '4px 6px' : 0,
-                borderRadius: isHovered ? 14 : '50%',
-              }}
-            >
-              {isHovered ? (
-                <AlpasFarmLogo size="sidebar" />
-              ) : (
-                <div className="alpas-nav-logo-icon">
-                  <AlpasFarmLogo variant="emblem" />
-                </div>
-              )}
-              <span className="alpas-nav-tooltip" role="tooltip">
-                ALPASFARM
-              </span>
-            </button>
-          </div>
-
-          {/* ── Center: Vertical Icons List (Fixed Left Icon Column, Hover reveals labels) ── */}
+          {/* ── Center: Vertical navigation with always-visible labels ── */}
           <div className="alpas-nav-scroll-area">
             <nav className="alpas-nav-list" aria-label="Primary Navigation">
               {navItems.map((item) => {
@@ -121,7 +83,7 @@ export function AppSidebar({
             </nav>
           </div>
 
-          {/* ── Bottom: User Profile Section (Collapsed: Avatar only, Expanded: Avatar + Name + Role) ── */}
+          {/* ── Bottom: User Profile Section ── */}
           <div className="alpas-nav-profile-wrap">
             <button
               type="button"

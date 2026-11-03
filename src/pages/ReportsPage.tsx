@@ -2,50 +2,93 @@ import { useState, useMemo } from 'react';
 import { useFarmData } from '../lib/useFarmData';
 import { FilterToolbar, FilterSelect, FilterSearch, FilterDateRange } from '../components/FilterToolbar';
 import { inventoryStatus } from '../lib/analytics';
-import { Printer, FileBarChart, Download, PawPrint, HeartPulse, Package, DollarSign } from 'lucide-react';
+import { Printer, FileBarChart, Download, PawPrint, Pill, Package, DollarSign, AlertTriangle, Clock3 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import { useGateMonitoringHistory } from '../lib/useGateMonitoringHistory';
+import { isAnimalActive } from '../lib/animalLifecycle';
+import { useCameraCountingHistory } from '../lib/useCameraCountingHistory';
 
 type ReportType =
   | 'animal'
-  | 'health'
   | 'treatment'
   | 'breeding'
   | 'sales'
   | 'vaccination'
-  | 'feed'
   | 'inventory'
   | 'ledger'
-  | 'milk'
-  | 'performance'
-  | 'gate';
+  | 'gate'
+  | 'counting'
+  | 'mortality';
 
 const REPORT_LABELS: Record<ReportType, string> = {
   animal: 'Ulat ng Kambing at Tupa',
-  health: 'Ulat sa Kalusugan',
-  treatment: 'Ulat sa Gamot at Deworming',
+  treatment: 'Ulat sa Gamot at Treatment',
   breeding: 'Ulat sa Pagpapalahi (Breeding)',
   sales: 'Ulat ng Pagbebenta (Animal Sales)',
   vaccination: 'Ulat sa Pagbabakuna',
-  feed: 'Ulat sa Pakain',
   inventory: 'Ulat sa Imbentaryo (Balance)',
   ledger: 'Talaan ng Paggalaw ng Imbentaryo (Ledger)',
-  milk: 'Ulat sa Produksyon ng Gatas',
-  performance: 'Pangkalahatang Buod ng Bukid',
   gate: 'Ulat sa Camera Monitoring',
+  counting: 'CCTV Counting Sessions',
+  mortality: 'Ulat sa Namatay na Hayop',
+};
+
+const reportMobileLabel = (key: string) => {
+  const labels: Record<string, string> = {
+    tag_id: 'Animal ID', animal_id: 'Animal ID', eartag_number: 'Eartag', name: 'Pangalan', species: 'Uri', breed: 'Lahi', sex: 'Kasarian', weight: 'Timbang',
+    status: 'Kalagayan', date: 'Petsa', animal: 'Alaga', reasons: 'Dahilan', expected: 'Inaasahang panganganak',
+    notes: 'Tala', gain: 'Dagdag na timbang bawat araw', vaccine: 'Bakuna', nextDue: 'Susunod na bakuna',
+    vet: 'Beterinaryo', category: 'Kategorya', qty: 'Dami', unit: 'Yunit', min: 'Minimum na stock',
+    expiry: 'Petsa ng pag-expire', type: 'Uri', cost: 'Halaga', treatment: 'Gamot o lunas',
+    recommendation: 'Iskedyul', item: 'Gamit', previous_stock: 'Dating stock', new_stock: 'Bagong stock',
+    current_balance: 'Kasalukuyang stock', total_in: 'Kabuuang pumasok', total_consumed: 'Kabuuang nagamit',
+    cost_per_unit: 'Presyo bawat yunit', sold_weight: 'Timbang noong ibenta', selling_price: 'Presyo ng benta',
+    cause: 'Dahilan', cause_details: 'Detalye ng dahilan', symptoms: 'Sintomas bago namatay', previous_health_status: 'Dating kalusugan', previous_treatment: 'Dating gamutan', recorded_by: 'Naitala ni', recorded_at: 'Petsa ng pagtatala',
+    price_per_kg: 'Presyo bawat kilo', buyer: 'Bumibili', amount_received: 'Halagang natanggap',
+    remaining_balance: 'Natitirang bayad', event: 'Kaganapan', identification: 'Pagkilala sa hayop', movement: 'Obserbasyon sa galaw',
+    reference: 'Talaan', gate: 'Gate', session: 'Pagsubaybay', session_expected: 'Inaasahang bilang',
+    camera_crossings: 'Mga tawid sa camera', max_visible_tracks: 'Pinakamaraming hayop na nakita sabay-sabay',
+    required_goats: 'Kinakailangang kambing', entered_goats: 'Nabilang na kambing na pumasok', missing_goats: 'Kulang na kambing',
+    required_sheep: 'Kinakailangang tupa', entered_sheep: 'Nabilang na tupa na pumasok', missing_sheep: 'Kulang na tupa',
+    total_required: 'Kabuuang kailangan', total_entered: 'Kabuuang naibilang', total_missing: 'Kabuuang kulang',
+    entry_event_count: 'Bilang ng entry events', exit_event_count: 'Bilang ng exit events',
+    goat_entry_events: 'Entry events ng kambing', sheep_entry_events: 'Entry events ng tupa', start_time: 'Oras ng pagsisimula', end_time: 'Oras ng pagtatapos',
+  };
+  return labels[key] ?? key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
 };
 
 export function ReportsPage() {
   const farmData = useFarmData();
   const gateHistory = useGateMonitoringHistory();
+  const cameraCountingHistory = useCameraCountingHistory();
   const [reportType, setReportType] = useState<ReportType>('animal');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [search, setSearch] = useState('');
 
-  const activeAnimals = farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+  const activeAnimals = farmData.animals.filter(isAnimalActive);
+  const mortalityRecords = farmData.mortalityRecords.filter((record) => !record.corrected_at);
+  const currentMonthKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit' }).format(new Date());
+  const currentYearKey = currentMonthKey.slice(0, 4);
+  const mortalityThisMonth = mortalityRecords.filter((record) => record.date_of_death.slice(0, 7) === currentMonthKey).length;
+  const mortalityThisYear = mortalityRecords.filter((record) => record.date_of_death.slice(0, 4) === currentYearKey).length;
+  const mortalityByCause = Object.entries(mortalityRecords.reduce<Record<string, number>>((counts, record) => {
+    counts[record.cause_of_death] = (counts[record.cause_of_death] || 0) + 1;
+    return counts;
+  }, {})).sort((a, b) => b[1] - a[1]);
+  const mortalityMonthlyTrend = Array.from({ length: 12 }, (_, index) => {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - (11 - index));
+    const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    return {
+      key: monthKey,
+      label: date.toLocaleDateString('fil-PH', { month: 'short' }),
+      value: mortalityRecords.filter((record) => record.date_of_death.slice(0, 7) === monthKey).length,
+    };
+  });
 
   const inDateRange = (date: string) => {
     if (dateFrom && date < dateFrom) return false;
@@ -59,42 +102,28 @@ export function ReportsPage() {
     switch (reportType) {
       case 'animal':
         return activeAnimals
-          .filter((a) => !search || (a.name ?? '').toLowerCase().includes(search.toLowerCase()) || a.tag_id.toLowerCase().includes(search.toLowerCase()))
+          .filter((a) => !search || (a.name ?? '').toLowerCase().includes(search.toLowerCase()) || a.tag_id.toLowerCase().includes(search.toLowerCase()) || String(a.eartag_number ?? '').includes(search.trim()))
           .map((a) => ({
+            eartag_number: a.eartag_number ?? '—',
             tag_id: a.tag_id,
             name: a.name || 'Walang Pangalan',
             species: a.species === 'Goat' ? 'Kambing' : 'Tupa',
             breed: a.breed || '—',
             sex: a.sex === 'Male' ? 'Lalaki' : 'Babae',
-            health: a.health_status,
             weight: a.weight_kg ? `${a.weight_kg} kg` : '—',
             status: a.archived ? 'Archived' : 'Active / Kasalukuyan',
           }));
-      case 'health':
-        return farmData.healthRecords
-          .filter((r) => inDateRange(r.record_date))
-          .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()))
-          .map((r) => ({ date: r.record_date, animal: animalName(r.animal_id), hr: r.heart_rate, risk: r.risk_level === 'Critical' ? 'Mataas ang Panganib' : r.risk_level === 'High' ? 'Kailangan ng Atensyon' : r.risk_level === 'Moderate' ? 'Bantayan' : 'Maayos', reasons: r.reasons || '—' }));
       case 'treatment':
-        return farmData.healthRecords
-          .filter((r) => inDateRange(r.record_date))
-          .filter((r) => {
-            const text = `${r.notes ?? ''} ${r.reasons ?? ''} ${r.recommendation ?? ''}`;
-            return (
-              text.includes('Gamot') ||
-              text.includes('Deworming') ||
-              text.includes('Medication') ||
-              text.includes('Lunas')
-            );
-          })
-          .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()) || (r.notes ?? '').toLowerCase().includes(search.toLowerCase()))
-          .map((r) => ({
-            date: r.record_date,
-            animal: animalName(r.animal_id),
-            treatment: r.reasons || 'Gamot / Lunas',
-            recommendation: r.recommendation || '—',
-            notes: r.notes || '—',
-          }));
+        return [
+          ...farmData.treatmentRecords
+            .filter((r) => inDateRange(r.start_date))
+            .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()) || r.medicine_name.toLowerCase().includes(search.toLowerCase()))
+            .map((r) => ({ source_id: r.id, date: r.start_date, animal: animalName(r.animal_id), treatment: `${r.medicine_name} — ${r.dosage} ${r.unit}`, recommendation: `${r.status} · ${r.frequency}`, notes: r.treatment_notes || '—' })),
+          ...farmData.inventoryUsage
+            .filter((r) => inDateRange(r.usage_date.slice(0, 10)))
+            .filter((r) => !search || animalName(r.animal_id || '').toLowerCase().includes(search.toLowerCase()) || (r.notes || '').toLowerCase().includes(search.toLowerCase()))
+            .map((r) => ({ source_id: r.id, date: r.usage_date, animal: animalName(r.animal_id || ''), treatment: r.notes?.match(/Gamot:\s*([^|]+)/i)?.[1]?.trim() || r.reason || 'Gamot mula sa imbentaryo', recommendation: `${r.treatment_status || 'Naibigay'} · ${r.dosage || `${r.quantity_used} ${r.unit}`}`, notes: r.notes || '—' })),
+        ];
       case 'breeding':
         return farmData.breedingRecords
           .filter((r) => inDateRange(r.mating_date))
@@ -114,6 +143,7 @@ export function ReportsPage() {
             const an = farmData.animals.find((a) => a.id === s.animal_id);
             return {
               date: s.sale_date,
+              eartag_number: an?.eartag_number ?? '—',
               tag_id: an?.tag_id || '—',
               animal: an?.name || 'Walang Pangalan',
               species: an?.species === 'Goat' ? 'Kambing' : an?.species === 'Sheep' ? 'Tupa' : '—',
@@ -131,11 +161,38 @@ export function ReportsPage() {
           .filter((r) => inDateRange(r.date_given))
           .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()) || r.vaccine_name.toLowerCase().includes(search.toLowerCase()))
           .map((r) => ({ date: r.date_given, animal: animalName(r.animal_id), vaccine: r.vaccine_name, nextDue: r.next_due_date, vet: r.veterinarian }));
-      case 'feed':
-        return farmData.feedRecords
-          .filter((r) => inDateRange(r.record_date))
-          .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()))
-          .map((r) => ({ date: r.record_date, animal: animalName(r.animal_id), type: r.feed_type, qty: r.quantity_kg, cost: r.cost }));
+      case 'mortality':
+        return mortalityRecords
+          .filter((record) => inDateRange(record.date_of_death))
+          .filter((record) => {
+            if (!search) return true;
+            const animal = farmData.animals.find((row) => row.id === record.animal_id);
+            const haystack = [animal?.name, animal?.tag_id, animal?.eartag_number, record.cause_of_death, record.cause_details, record.symptoms_before_death]
+              .map((value) => String(value ?? '').toLowerCase());
+            return haystack.some((value) => value.includes(search.toLowerCase().trim()));
+          })
+          .map((record) => {
+            const animal = farmData.animals.find((row) => row.id === record.animal_id);
+            return {
+              date: record.date_of_death,
+              animal: animal?.name || 'Hindi nahanap',
+              animal_id: animal?.tag_id || record.animal_id,
+              eartag_number: animal?.eartag_number ?? '—',
+              species: animal?.species === 'Sheep' ? 'Tupa' : 'Kambing',
+              breed: animal?.breed || '—',
+              cause: record.cause_of_death === 'other'
+                ? `Iba Pa / Other: ${record.cause_details || 'Hindi tinukoy'}`
+                : ({ disease: 'Sakit / Disease', accident: 'Aksidente / Accident', birthing_complication: 'Komplikasyon sa Panganganak / Birthing Complication', unknown: 'Hindi Alam / Unknown' } as Record<string, string>)[record.cause_of_death] ?? 'Hindi Alam / Unknown',
+              cause_details: record.cause_details || '—',
+              symptoms: record.symptoms_before_death || '—',
+              previous_health_status: record.previous_health_status || '—',
+              previous_treatment: record.previous_treatment || '—',
+              recorded_by: record.recorded_by_name || 'Farm user',
+              recorded_at: record.recorded_at,
+              notes: record.notes || '—',
+              status: 'NAMATAY NA',
+            };
+          });
       case 'inventory':
         return farmData.inventory
           .filter((r) => !search || r.name.toLowerCase().includes(search.toLowerCase()) || (r.category ?? '').toLowerCase().includes(search.toLowerCase()))
@@ -189,30 +246,26 @@ export function ReportsPage() {
               notes: tx.notes || '—',
             };
           });
-      case 'milk':
-        return farmData.milkRecords
-          .filter((r) => inDateRange(r.record_date))
-          .filter((r) => !search || animalName(r.animal_id).toLowerCase().includes(search.toLowerCase()))
-          .map((r) => ({ date: r.record_date, animal: animalName(r.animal_id), yield: r.yield_litres, notes: r.notes }));
       case 'gate': {
         const animalsById = new Map(farmData.animals.map((animal) => [animal.id, animal]));
         const sessionsById = new Map(gateHistory.sessions.map((session) => [session.id, session]));
         const crossingsBySession = new Map<string, number>();
         gateHistory.crossings.forEach((crossing) => crossingsBySession.set(crossing.session_id, (crossingsBySession.get(crossing.session_id) ?? 0) + 1));
-        const matches = (animalId: string) => {
+        const matches = (animalId: string, eartagNumber?: string | null) => {
           const animal = animalsById.get(animalId);
-          const haystack = `${animal?.name ?? ''} ${animal?.tag_id ?? ''} ${animalId}`.toLowerCase();
+          const haystack = `${animal?.name ?? ''} ${animal?.tag_id ?? ''} ${animal?.eartag_number ?? ''} ${eartagNumber ?? ''} ${animalId}`.toLowerCase();
           return !search || haystack.includes(search.toLowerCase());
         };
         const eventRows = gateHistory.events
           .filter((event) => inDateRange(event.created_at.slice(0, 10)))
-          .filter((event) => matches(event.animal_id))
+          .filter((event) => matches(event.animal_id, event.eartag_number))
           .map((event) => {
             const animal = animalsById.get(event.animal_id);
             return {
               date: event.created_at,
               event: event.direction === 'entry' ? 'Pagpasok sa gate' : 'Paglabas sa gate',
               animal: animal?.name ?? 'Hindi na aktibo sa talaan',
+              eartag_number: event.eartag_number ?? animal?.eartag_number ?? '—',
               animal_id: animal?.tag_id ?? event.animal_id,
               gate: event.gate_id,
               session: event.session_id,
@@ -220,7 +273,7 @@ export function ReportsPage() {
               camera_crossings: crossingsBySession.get(event.session_id) ?? 0,
               max_visible_tracks: sessionsById.get(event.session_id)?.max_visible_tracks ?? 0,
               species: event.species_detected === 'goat' ? 'Kambing' : 'Tupa',
-              qr: event.qr_verified ? 'Na-verify' : 'Hindi na-verify',
+              identification: event.eartag_verified ? `Eartag ${event.eartag_number ?? animal?.eartag_number ?? ''} · Na-verify` : event.qr_verified ? 'Legacy QR · Na-verify' : 'Hindi pa na-verify',
               movement: event.movement_observation === 'slow_approach'
                 ? 'Mabagal na paglapit — tingnan ang hayop'
                 : event.movement_observation === 'prolonged_stop'
@@ -232,14 +285,15 @@ export function ReportsPage() {
           });
         const crossingRows = gateHistory.crossings
           .filter((crossing) => inDateRange(crossing.created_at.slice(0, 10)))
-          .filter((crossing) => matches(crossing.animal_id ?? crossing.tracking_id))
+          .filter((crossing) => matches(crossing.animal_id ?? crossing.tracking_id, crossing.eartag_number))
           .map((crossing) => {
             const animal = crossing.animal_id ? animalsById.get(crossing.animal_id) : undefined;
             const session = sessionsById.get(crossing.session_id);
             return {
               date: crossing.created_at,
               event: 'Tumawid sa camera',
-              animal: animal?.name ?? 'Hindi pa nakikilala sa QR',
+              animal: animal?.name ?? (crossing.eartag_number ? `Hindi kilalang eartag ${crossing.eartag_number}` : 'Hindi pa nakikilala'),
+              eartag_number: crossing.eartag_number ?? animal?.eartag_number ?? '—',
               animal_id: animal?.tag_id ?? crossing.tracking_id,
               gate: crossing.gate_id,
               session: crossing.session_id,
@@ -247,7 +301,7 @@ export function ReportsPage() {
               camera_crossings: crossingsBySession.get(crossing.session_id) ?? 0,
               max_visible_tracks: session?.max_visible_tracks ?? 0,
               species: crossing.species_detected === 'goat' ? 'Kambing' : 'Tupa',
-              qr: crossing.qr_verified ? 'Na-verify' : 'Wala pang katugmang QR',
+              identification: crossing.eartag_verified ? `Eartag ${crossing.eartag_number ?? animal?.eartag_number ?? ''} · Na-verify` : crossing.qr_verified ? 'Legacy QR · Na-verify' : crossing.eartag_number ? 'Hindi kilalang eartag' : 'Hindi pa nakikilala',
               movement: crossing.movement_observation === 'slow_approach'
                 ? 'Mabagal na paglapit — tingnan ang hayop'
                 : crossing.movement_observation === 'prolonged_stop'
@@ -269,6 +323,7 @@ export function ReportsPage() {
                 ? 'Obserbasyon sa galaw'
                 : alert.status === 'resolved' ? 'Na-verify pagkatapos ng rescanning' : 'Hindi pa nakumpirma sa loob',
               animal: animal?.name ?? 'Hindi na aktibo sa talaan',
+              eartag_number: animal?.eartag_number ?? '—',
               animal_id: animal?.tag_id ?? alert.animal_id,
               gate: session?.gate_id ?? '—',
               session: alert.session_id,
@@ -276,7 +331,7 @@ export function ReportsPage() {
               camera_crossings: crossingsBySession.get(alert.session_id) ?? 0,
               max_visible_tracks: session?.max_visible_tracks ?? 0,
               species: animal?.species === 'Sheep' ? 'Tupa' : 'Kambing',
-              qr: '—',
+              identification: '—',
               movement: alert.message,
               reference: 'Alert',
               status: alert.status,
@@ -284,29 +339,40 @@ export function ReportsPage() {
           });
         return [...eventRows, ...crossingRows, ...alertRows].sort((a, b) => b.date.localeCompare(a.date));
       }
-      case 'performance': {
-        const totalAnimals = activeAnimals.length;
-        const healthy = activeAnimals.filter((a) => a.health_status === 'Healthy').length;
-        const atRisk = activeAnimals.filter((a) => a.health_status === 'At Risk' || a.health_status === 'Critical').length;
-        const pregnant = activeAnimals.filter((a) => a.breeding_status === 'Pregnant').length;
-        const avgWeight = activeAnimals.length > 0 ? +(activeAnimals.reduce((s, a) => s + (Number(a.weight_kg) || 0), 0) / activeAnimals.length).toFixed(1) : 0;
-        const overdueVacc = activeAnimals.filter((a) => a.vaccination_status === 'Overdue').length;
-        const lowStock = farmData.inventory.filter((i) => inventoryStatus(i, farmData.settings?.expiry_warning_days ?? 15).status === 'Low Stock').length;
-        return [
-          { metric: 'Kabuuang Kambing at Tupa (Total Herd)', value: totalAnimals },
-          { metric: 'Malulusog na Kambing at Tupa (Healthy)', value: healthy },
-          { metric: 'May Panganib sa Kalusugan (At Risk)', value: atRisk },
-          { metric: 'Buntis na Inahin (Pregnant)', value: pregnant },
-          { metric: 'Katamtamang Timbang / Average Weight (kg)', value: avgWeight },
-          { metric: 'Lampas sa Iskedyul ng Bakuna (Overdue)', value: overdueVacc },
-          { metric: 'Mababang Stock na Gamit (Low Stock)', value: lowStock },
-          { metric: 'Kabuuang Gamit sa Imbentaryo', value: farmData.inventory.length },
-        ];
-      }
+      case 'counting':
+        return cameraCountingHistory.sessions
+          .filter((session) => inDateRange(session.started_at.slice(0, 10)))
+          .filter((session) => !search || session.id.toLowerCase().includes(search.toLowerCase()) || session.status.toLowerCase().includes(search.toLowerCase()))
+          .map((session) => ({
+            date: session.started_at.slice(0, 10),
+            session: session.id,
+            start_time: new Date(session.started_at).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila' }),
+            end_time: session.ended_at ? new Date(session.ended_at).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila' }) : '—',
+            status: session.status,
+            required_goats: session.required_goats,
+            entered_goats: session.entered_goats,
+            missing_goats: session.missing_goats,
+            required_sheep: session.required_sheep,
+            entered_sheep: session.entered_sheep,
+            missing_sheep: session.missing_sheep,
+            total_required: session.total_required,
+            total_entered: session.total_entered,
+            total_missing: session.total_missing,
+            goat_entry_events: session.goat_entry_events,
+            sheep_entry_events: session.sheep_entry_events,
+            entry_event_count: session.entry_event_count,
+            exit_event_count: session.exit_event_count,
+          }));
       default:
         return [];
     }
-  }, [reportType, dateFrom, dateTo, search, farmData, activeAnimals, gateHistory.sessions, gateHistory.events, gateHistory.crossings, gateHistory.alerts]);
+  }, [reportType, dateFrom, dateTo, search, farmData, activeAnimals, gateHistory.sessions, gateHistory.events, gateHistory.crossings, gateHistory.alerts, cameraCountingHistory.sessions]);
+
+  const selectedCountingSessions = cameraCountingHistory.sessions.filter((session) => inDateRange(session.started_at.slice(0, 10)));
+  const completedCountingSessions = selectedCountingSessions.filter((session) => session.status === 'COMPLETE');
+  const averageCountingMinutes = completedCountingSessions.length
+    ? Math.round(completedCountingSessions.reduce((sum, session) => sum + (Date.parse(session.completed_at || '') - Date.parse(session.started_at)) / 60_000, 0) / completedCountingSessions.length)
+    : null;
 
   const handlePrint = () => {
     window.print();
@@ -358,7 +424,7 @@ export function ReportsPage() {
         </div>
       </div>
 
-      {/* 3-Column Summary Cards: Animals | Health | Inventory */}
+      {/* 3-Column Summary Cards: Animals | Treatment | Inventory */}
       <div className="mobile-stats-grid-3" style={{ marginBottom: 16 }}>
         {/* Animals */}
         <div
@@ -387,29 +453,29 @@ export function ReportsPage() {
           </div>
         </div>
 
-        {/* Health */}
+        {/* Treatment */}
         <div
-          onClick={() => setReportType('health')}
+          onClick={() => setReportType('treatment')}
           className="stat-card"
           style={{
             cursor: 'pointer',
-            border: reportType === 'health' ? '2px solid #238B45' : undefined,
+            border: reportType === 'treatment' ? '2px solid #238B45' : undefined,
           }}
         >
           <div className="alpas-stat-header">
             <span className="stat-card-label" style={{ fontWeight: 700 }}>
-              Kalusugan
+              Treatment Records (Mga Tala ng Paggamot)
             </span>
             <div className="stat-card-icon green" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <HeartPulse size={15} />
+              <Pill size={15} />
             </div>
           </div>
           <div>
             <div className="stat-card-value">
-              {farmData.healthRecords.length}
+              {farmData.treatmentRecords.length + farmData.inventoryUsage.length}
             </div>
             <div className="alpas-stat-footer" style={{ color: 'var(--color-text-muted)' }}>
-              Talaan ng kalusugan
+              Naitalang gamutan at paggamit ng gamot
             </div>
           </div>
         </div>
@@ -467,6 +533,22 @@ export function ReportsPage() {
             </div>
           </div>
         </div>
+
+        {/* Mortality */}
+        <div
+          onClick={() => setReportType('mortality')}
+          className="stat-card"
+          style={{ cursor: 'pointer', border: reportType === 'mortality' ? '2px solid #b42318' : undefined }}
+        >
+          <div className="alpas-stat-header">
+            <span className="stat-card-label" style={{ fontWeight: 700 }}>Mga Namatay na Hayop</span>
+            <div className="stat-card-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fff0ef', color: '#9f2d25' }}><AlertTriangle size={15} /></div>
+          </div>
+          <div>
+            <div className="stat-card-value">{mortalityRecords.length}</div>
+            <div className="alpas-stat-footer" style={{ color: 'var(--color-text-muted)' }}>Mga aktibong mortality record</div>
+          </div>
+        </div>
       </div>
 
       <FilterToolbar>
@@ -490,10 +572,54 @@ export function ReportsPage() {
         />
       </FilterToolbar>
 
+      {reportType === 'counting' && (
+        <>
+          {!cameraCountingHistory.available && (
+            <div role="alert" style={{ margin: '12px 0', padding: 12, borderRadius: 10, background: 'rgba(245, 158, 11, 0.12)', color: 'var(--text)' }}>
+              Hindi pa available ang database counting history. Ilapat ang camera counting migration bago gamitin ang report.
+            </div>
+          )}
+          <div className="mobile-stats-grid-3" style={{ margin: '12px 0' }}>
+            <div className="stat-card"><span className="stat-card-label">Counting sessions</span><strong className="stat-card-value">{cameraCountingHistory.loading ? '—' : selectedCountingSessions.length}</strong></div>
+            <div className="stat-card"><span className="stat-card-label">Complete / Missing</span><strong className="stat-card-value">{completedCountingSessions.length} / {selectedCountingSessions.filter((session) => session.status === 'MISSING').length}</strong></div>
+            <div className="stat-card"><span className="stat-card-label">Average counting period</span><strong className="stat-card-value">{averageCountingMinutes === null ? '—' : `${Math.round(averageCountingMinutes / 60)} hrs`}</strong><Clock3 size={16} /></div>
+            <div className="stat-card"><span className="stat-card-label">Goat entry events</span><strong className="stat-card-value">{selectedCountingSessions.reduce((sum, session) => sum + session.goat_entry_events, 0)}</strong></div>
+            <div className="stat-card"><span className="stat-card-label">Sheep entry events</span><strong className="stat-card-value">{selectedCountingSessions.reduce((sum, session) => sum + session.sheep_entry_events, 0)}</strong></div>
+            <div className="stat-card"><span className="stat-card-label">Total returned / unaccounted</span><strong className="stat-card-value">{selectedCountingSessions.reduce((sum, session) => sum + session.total_entered, 0)} / {selectedCountingSessions.reduce((sum, session) => sum + session.total_missing, 0)}</strong></div>
+          </div>
+        </>
+      )}
+
       {reportType === 'gate' && !gateHistory.available && (
         <div role="alert" style={{ margin: '12px 0', padding: 12, borderRadius: 10, background: 'rgba(245, 158, 11, 0.12)', color: 'var(--text)' }}>
-          Hindi mabasa ang camera monitoring records. Suriin ang database access o migration bago i-export ang ulat.
+          Hindi mabuksan ang tala mula sa camera sa ngayon. Subukang muli mamaya o humingi ng tulong sa tagapangasiwa.
         </div>
+      )}
+      {reportType === 'mortality' && (
+        <Card padding="md" style={{ margin: '12px 0', border: '1px solid var(--border, #dce8df)' }}>
+          <h2 style={{ margin: '0 0 14px', fontSize: 16 }}>Buod at buwanang trend ng pagkamatay</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10 }}>
+            <div><strong style={{ display: 'block', fontSize: 22 }}>{mortalityRecords.length}</strong><span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Kabuuang tala</span></div>
+            <div><strong style={{ display: 'block', fontSize: 22 }}>{mortalityThisMonth}</strong><span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Ngayong buwan</span></div>
+            <div><strong style={{ display: 'block', fontSize: 22 }}>{mortalityThisYear}</strong><span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Ngayong taon</span></div>
+            <div><strong style={{ display: 'block', fontSize: 22 }}>{mortalityRecords.filter((record) => farmData.animals.find((animal) => animal.id === record.animal_id)?.species === 'Goat').length}</strong><span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Kambing</span></div>
+            <div><strong style={{ display: 'block', fontSize: 22 }}>{mortalityRecords.filter((record) => farmData.animals.find((animal) => animal.id === record.animal_id)?.species === 'Sheep').length}</strong><span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Tupa</span></div>
+          </div>
+          {mortalityByCause.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
+            {mortalityByCause.map(([causeKey, count]) => <span key={causeKey} style={{ padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 999, fontSize: 12, color: 'var(--text)' }}>{causeKey.replace(/_/g, ' ')} · {count}</span>)}
+          </div>}
+          <div aria-label="Bilang ng namatay bawat buwan sa nakaraang 12 buwan" style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', alignItems: 'end', gap: 5, height: 104, marginTop: 18, borderBottom: '1px solid var(--border)' }}>
+            {mortalityMonthlyTrend.map((month) => {
+              const maximum = Math.max(1, ...mortalityMonthlyTrend.map((item) => item.value));
+              return <div key={month.key} title={`${month.label}: ${month.value}`} style={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'end', alignItems: 'center', gap: 4 }}>
+                <small style={{ fontSize: 10, color: 'var(--text-secondary)' }}>{month.value || ''}</small>
+                <div style={{ width: '100%', maxWidth: 26, height: `${Math.max(4, (month.value / maximum) * 62)}px`, borderRadius: '5px 5px 0 0', background: 'linear-gradient(180deg, #dc7068, #a9362d)' }} />
+                <small style={{ fontSize: 9, color: 'var(--text-secondary)' }}>{month.label}</small>
+              </div>;
+            })}
+          </div>
+          <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--text-secondary)' }}>Ang buod ay mula sa hindi naitamang mortality records. Hindi itinuturing na tiyak na sakit ang “Hindi Alam”.</p>
+        </Card>
       )}
       {reportType === 'gate' && gateHistory.sessions[0] && (
         <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', margin: '8px 0 12px' }}>
@@ -516,24 +642,23 @@ export function ReportsPage() {
             description="Subukang baguhin ang mga filter o magdagdag ng mga bagong talaan."
           />
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <>
+          <div className="report-table-desktop" style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.08))', color: 'var(--color-text-secondary, #475569)' }}>
-                  {headers.map((h) => {
+                  {headers.filter((h) => h !== 'source_id').map((h) => {
                     const colMap: Record<string, string> = {
-                      tag_id: 'Animal ID',
+                      tag_id: 'Tag ng hayop',
+                      eartag_number: 'Eartag Number',
                       name: 'Pangalan',
                       species: 'Species',
                       breed: 'Breed',
                       sex: 'Kasarian',
-                      health: 'Health Status',
                       weight: 'Timbang',
                       status: 'Status',
                       date: 'Petsa',
                       animal: 'Kambing / Tupa',
-                      hr: 'Heart Rate',
-                      risk: 'Risk Level',
                       reasons: 'Dahilan',
                       expected: 'Inaasahang Panganganak',
                       notes: 'Mga Tala',
@@ -549,9 +674,6 @@ export function ReportsPage() {
                       expiry: 'Expiry Date',
                       type: 'Uri',
                       cost: 'Halaga',
-                      yield: 'Dami ng Gatas (L)',
-                      metric: 'Sukat / Parameter',
-                      value: 'Bilang / Halaga',
                       treatment: 'Gamot / Lunas',
                       recommendation: 'Dalas / Tagubilin',
                       item: 'Kagamitan',
@@ -569,7 +691,7 @@ export function ReportsPage() {
                       amount_received: 'Halagang Natanggap',
                       remaining_balance: 'Natitirang Balanse',
                       event: 'Kaganapan',
-                      qr: 'Pag-verify ng QR',
+                      identification: 'Animal Identification',
                       movement: 'Obserbasyon sa galaw',
                       reference: 'Reference',
                       gate: 'Gate ID',
@@ -578,7 +700,7 @@ export function ReportsPage() {
                       camera_crossings: 'Mga Tawid sa Camera',
                       max_visible_tracks: 'Pinakamaraming Nakita Sabay',
                     };
-                    const colName = colMap[h] || (h.charAt(0).toUpperCase() + h.slice(1));
+                    const colName = h === 'source_id' ? '' : colMap[h] || reportMobileLabel(h);
                     return (
                       <th key={h} style={{ padding: '12px 16px', fontWeight: 600 }}>{colName}</th>
                     );
@@ -588,7 +710,7 @@ export function ReportsPage() {
               <tbody>
                 {reportData.map((row, i) => (
                   <tr key={i} style={{ borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.04))' }}>
-                    {headers.map((h) => {
+                    {headers.filter((h) => h !== 'source_id').map((h) => {
                       const val = (row as Record<string, unknown>)[h];
                       return <td key={h} style={{ padding: '12px 16px' }}>{val === null || val === undefined ? '—' : String(val)}</td>;
                     })}
@@ -597,6 +719,24 @@ export function ReportsPage() {
               </tbody>
             </table>
           </div>
+          <div className="report-cards-mobile">
+            {reportData.map((row, i) => {
+              const values = row as Record<string, unknown>;
+              const visibleHeaders = headers.filter((key) => key !== 'source_id');
+              const titleKey = visibleHeaders[0];
+              return (
+                <article className="report-mobile-card" key={i}>
+                  <h3>{String(values[titleKey] ?? 'Ulat')}</h3>
+                  <dl>
+                    {visibleHeaders.filter((key) => key !== titleKey).map((key) => (
+                      <div key={key}><dt>{reportMobileLabel(key)}</dt><dd>{values[key] === null || values[key] === undefined || values[key] === '' ? '—' : String(values[key])}</dd></div>
+                    ))}
+                  </dl>
+                </article>
+              );
+            })}
+          </div>
+          </>
         )}
       </Card>
     </div>

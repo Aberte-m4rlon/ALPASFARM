@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFarmData } from '../lib/useFarmData';
+import { isAnimalActive } from '../lib/animalLifecycle';
 
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
@@ -16,7 +17,7 @@ import { Icons } from '../lib/icons';
 import {
   Plus,
   Pencil,
-  Trash2,
+  Archive,
   Baby,
   CheckCircle2,
   Tag,
@@ -38,6 +39,8 @@ import {
 } from '../lib/analytics';
 import { createNotification } from '../lib/recommendations';
 import { generateNextAnimalId, fetchNextUniqueAnimalId, insertAnimalWithUniqueRetry, createAnimalWithInitialWeight } from '../lib/animalId';
+import { formatBreedingDate, isBreedingDue, localDateKey } from '../lib/breedingWorkflow';
+import './BreedingDueList.css';
 import type { Animal, BreedingRecord, Species, Sex } from '../types';
 
 const emptyForm = {
@@ -66,7 +69,7 @@ function getAnimalReadinessCardData(
 
   if (isReady) {
     const reasons: string[] = [];
-    reasons.push(`Malusog at handa (${age ? `${age} buwang gulang` : 'kumpirmado ang edad'})`);
+    reasons.push(`Pasok sa naitalang edad at pamantayan ng timbang${age ? ` (${age} buwang gulang)` : ''}`);
     if (animal.weight_kg) {
       reasons.push(`Sapat ang timbang (${animal.weight_kg} kg ≥ ${minWeight} kg)`);
     } else {
@@ -120,10 +123,6 @@ function getAnimalReadinessCardData(
     statusLabel = 'Masyado Pang Bata';
   } else if (animal.weight_kg !== null && Number(animal.weight_kg) < minWeight) {
     statusLabel = 'Kulang sa Timbang';
-  } else if (animal.health_status === 'At Risk' || animal.health_status === 'Critical') {
-    statusLabel = 'May Health Alert';
-    StatusIcon = AlertCircle;
-    statusType = 'danger';
   }
 
   return {
@@ -157,11 +156,11 @@ export function BreedingPage() {
   const [fStatus, setFStatus] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [readinessTab, setReadinessTab] = useState<'females' | 'males' | 'not_ready'>('females');
+  const [today, setToday] = useState(localDateKey());
 
   // Newborn registration state
   const [offspringModalOpen, setOffspringModalOpen] = useState(false);
   const [offspringMother, setOffspringMother] = useState<Animal | null>(null);
-  const [offspringFather, setOffspringFather] = useState<Animal | null>(null);
   const [offspringForm, setOffspringForm] = useState({
     tag_id: '',
     name: '',
@@ -174,8 +173,32 @@ export function BreedingPage() {
   });
   const [savingOffspring, setSavingOffspring] = useState(false);
 
-  const females = useMemo(() => farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold' && a.sex === 'Female'), [farmData.animals]);
-  const males = useMemo(() => farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold' && a.sex === 'Male'), [farmData.animals]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(localDateKey()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const dueBreedingRecords = useMemo(() => farmData.breedingRecords
+    .filter((record) => isBreedingDue(record.status, record.expected_kidding_date, today) && !record.actual_kidding_date)
+    .sort((a, b) => String(a.expected_kidding_date).localeCompare(String(b.expected_kidding_date))), [farmData.breedingRecords, today]);
+
+  const hasRegisteredNewborns = (record: BreedingRecord) => {
+    const mother = farmData.animals.find((animal) => animal.id === record.animal_id);
+    const recordedDate = record.actual_kidding_date || record.expected_kidding_date;
+    const legacyParentNote = mother ? `Ina: ${mother.name} (${mother.tag_id})` : '';
+    return farmData.animals.some((newborn) => (
+      newborn.mother_animal_id === record.animal_id
+      && Boolean(newborn.birth_event_id)
+      && newborn.date_of_birth === recordedDate
+    ) || (
+      Boolean(legacyParentNote)
+      && newborn.date_of_birth === recordedDate
+      && (newborn.notes || '').includes(legacyParentNote)
+    ));
+  };
+
+  const females = useMemo(() => farmData.animals.filter((a) => isAnimalActive(a) && a.sex === 'Female'), [farmData.animals]);
+  const males = useMemo(() => farmData.animals.filter((a) => isAnimalActive(a) && a.sex === 'Male'), [farmData.animals]);
 
   // Comprehensive Breeding Assessments for all females and males
   const femaleAssessments = useMemo(() => {
@@ -300,24 +323,28 @@ export function BreedingPage() {
     };
   }, [farmData.breedingRecords, readyFemales]);
 
-  const openAdd = () => {
+  const openAdd = (preselectedAnimalId?: string) => {
     setEditing(null);
+    const selectedAnimal = farmData.animals.find((animal) =>
+      animal.id === preselectedAnimalId && isAnimalActive(animal),
+    );
     setForm({
       ...emptyForm,
-      animal_id: readyFemales[0]?.id ?? '',
-      partner_id: readyMales[0]?.id ?? '',
+      animal_id: selectedAnimal?.sex === 'Female' ? selectedAnimal.id : readyFemales[0]?.id ?? '',
+      partner_id: selectedAnimal?.sex === 'Male' ? selectedAnimal.id : readyMales[0]?.id ?? '',
     });
     setErrors({});
     setModalOpen(true);
   };
 
   useEffect(() => {
+    if (farmData.loading) return;
     const params = new URLSearchParams(location.search);
     if (params.get('action') === 'add') {
-      openAdd();
+      openAdd(params.get('animalId') ?? undefined);
       navigate(location.pathname, { replace: true });
     }
-  }, [location.search]);
+  }, [location.search, farmData.loading]);
 
 
   const openEdit = (r: BreedingRecord) => {
@@ -431,12 +458,40 @@ export function BreedingPage() {
       if (!isSuperAdmin) {
         animalUpdate = animalUpdate.eq('user_id', user.id);
       }
-      await animalUpdate;
+      const { data: updatedAnimal, error: animalUpdateError } = await animalUpdate
+        .select('id')
+        .maybeSingle();
+      if (animalUpdateError || !updatedAnimal) {
+        console.error('Breeding record saved, but the animal status update failed.', animalUpdateError);
+        toast(
+          'Na-save ang breeding record pero hindi na-update ang status ng inahin. Isara ang form at i-edit ang parehong record para muling subukan; huwag gumawa ng panibagong record.',
+          'danger'
+        );
+        setModalOpen(false);
+        await farmData.refresh();
+        return;
+      }
+      if (editing?.expected_kidding_date && editing.expected_kidding_date !== kiddingDate) {
+        const { error: notificationUpdateError } = await supabase.from('notifications').update({ read: true, is_read: true, updated_at: new Date().toISOString() })
+          .eq('user_id', editing.user_id)
+          .eq('event_key', `breeding_kidding_${editing.animal_id}_${editing.expected_kidding_date}`);
+        if (notificationUpdateError) {
+          console.warn('Could not mark the previous breeding date notification as read:', notificationUpdateError.message);
+        }
+      }
+      const { error: dueSyncError } = await supabase.rpc('sync_breeding_due_alerts');
+      if (dueSyncError) console.warn('Breeding due-alert sync will retry in the background.', dueSyncError.message);
 
       setModalOpen(false);
       farmData.refresh();
-    } catch {
-      toast('Hindi ma-save ang record ng breeding. Pakisubukang muli.', 'danger');
+    } catch (error) {
+      console.error('Breeding record save failed:', error);
+      toast(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Hindi ma-save ang record ng breeding. Pakisubukang muli.',
+        'danger'
+      );
     } finally {
       setSaving(false);
     }
@@ -445,37 +500,42 @@ export function BreedingPage() {
   const handleDelete = async () => {
     if (!confirmDelete || !user) return;
     try {
-      let deleteQuery = supabase.from('breeding_records').delete().eq('id', confirmDelete.id);
+      let deleteQuery = supabase.from('breeding_records').update({ archived_at: new Date().toISOString(), archived_by: user.id }).eq('id', confirmDelete.id);
       if (!isSuperAdmin) {
         deleteQuery = deleteQuery.eq('user_id', user.id);
       }
       const { error } = await deleteQuery;
       if (error) throw error;
-      toast('Matagumpay na nabura ang record ng breeding.', 'success');
+      const { error: dueSyncError } = await supabase.rpc('sync_breeding_due_alerts');
+      if (dueSyncError) console.warn('Breeding due-alert sync will retry in the background.', dueSyncError.message);
+      toast('In-archive ang record ng breeding. Maaari itong ibalik mula sa Archived Records.', 'success');
       setConfirmDelete(null);
       farmData.refresh();
     } catch {
-      toast('Hindi mabura ang record ng breeding. Pakisubukang muli.', 'danger');
+      toast('Hindi ma-archive ang record ng breeding. Pakisubukang muli.', 'danger');
     }
   };
 
   const openRegisterOffspring = (record?: BreedingRecord) => {
-    const mother = record ? farmData.animals.find((a) => a.id === record.animal_id) : (readyFemales[0] || females[0]);
-    const father = record && record.partner_id ? farmData.animals.find((a) => a.id === record.partner_id) : null;
+    if (record) {
+      // Births attached to a breeding record use the transactional birth workflow.
+      navigate(`/breeding?breedingId=${encodeURIComponent(record.id)}`);
+      return;
+    }
+    const mother = readyFemales[0] || females[0];
     const species = (mother?.species || 'Goat') as Species;
     const candidateId = generateNextAnimalId(species, farmData.animals);
 
     setOffspringMother(mother || null);
-    setOffspringFather(father || null);
     setOffspringForm({
       tag_id: candidateId,
       name: mother ? `${mother.name}'s Kid` : 'Bagong Silang',
       species,
       breed: mother?.breed || '',
       sex: 'Female',
-      date_of_birth: record?.expected_kidding_date || new Date().toISOString().split('T')[0],
+      date_of_birth: localDateKey(),
       weight_kg: species === 'Goat' ? '3.0' : '3.5',
-      notes: mother ? `Ina: ${mother.name} (${mother.tag_id})${father ? `, Ama: ${father.name} (${father.tag_id})` : ''}` : '',
+      notes: mother ? `Ina: ${mother.name} (${mother.tag_id})` : '',
     });
     setOffspringModalOpen(true);
 
@@ -625,7 +685,7 @@ export function BreedingPage() {
           </Button>
           <Button
             variant="primary"
-            onClick={openAdd}
+            onClick={() => openAdd()}
             disabled={readyFemales.length === 0}
             leftIcon={<Plus size={16} />}
             title={readyFemales.length === 0 ? 'Walang inahing kambing o tupa na handa sa mating sa kasalukuyan' : 'Magdagdag ng Record ng Breeding'}
@@ -716,6 +776,37 @@ export function BreedingPage() {
           </div>
         </div>
       </div>
+
+      {dueBreedingRecords.length > 0 && (
+        <section className="breeding-due-list" aria-labelledby="breeding-due-title">
+          <div className="breeding-due-list-heading">
+            <div>
+              <h2 id="breeding-due-title">May {dueBreedingRecords.length} hayop na due ngayon</h2>
+              <p>Pakitingnan ang bawat alaga at itala lamang ang aktuwal na resulta.</p>
+            </div>
+            <span className="breeding-due-list-count">{dueBreedingRecords.length}</span>
+          </div>
+          <div className="breeding-due-list-items">
+            {dueBreedingRecords.map((record) => {
+              const animal = farmData.animals.find((row) => row.id === record.animal_id);
+              return (
+                <div className="breeding-due-list-item" key={record.id}>
+                  <div className="breeding-due-list-animal">
+                    <strong>{animal?.name || 'Alaga'}</strong>
+                    <span>{animal?.tag_id || '—'} · {animal?.species === 'Sheep' ? 'Tupa' : 'Kambing'}</span>
+                  </div>
+                  <span className="breeding-due-list-date">
+                    {record.expected_kidding_date && record.expected_kidding_date < today ? 'Lampas sa petsa' : 'Due ngayon'} · {formatBreedingDate(record.expected_kidding_date)}
+                  </span>
+                  <Button variant="secondary" size="sm" onClick={() => navigate(`/breeding?breedingId=${encodeURIComponent(record.id)}`)}>
+                    Tingnan / I-record
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Breeding Readiness Center */}
       <div className="breeding-readiness-card">
@@ -1048,7 +1139,7 @@ export function BreedingPage() {
                       {/* Actions Column */}
                       <td className="breeding-col-actions">
                         <div className="breeding-actions-group">
-                          {b.status === 'Kidded' && (
+                          {b.status === 'Kidded' && !hasRegisteredNewborns(b) && (
                             <Button
                               variant="secondary"
                               size="sm"
@@ -1070,12 +1161,12 @@ export function BreedingPage() {
                           </button>
                           <button
                             type="button"
-                            className="breeding-action-btn delete"
+                            className="breeding-action-btn archive"
                             onClick={() => setConfirmDelete(b)}
-                            title="Burahin ang Record"
-                            aria-label="Burahin ang Record"
+                            title="I-archive ang Record"
+                            aria-label="I-archive ang Record"
                           >
-                            <Trash2 size={15} />
+                            <Archive size={15} />
                           </button>
                         </div>
                       </td>
@@ -1168,7 +1259,7 @@ export function BreedingPage() {
 
                 {/* Footer Action Buttons */}
                 <div className="breeding-card-footer">
-                  {b.status === 'Kidded' && (
+                  {b.status === 'Kidded' && !hasRegisteredNewborns(b) && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -1192,10 +1283,10 @@ export function BreedingPage() {
                     variant="ghost"
                     size="sm"
                     onClick={() => setConfirmDelete(b)}
-                    leftIcon={<Trash2 size={15} color="#DC2626" />}
+                    leftIcon={<Archive size={15} color="#DC2626" />}
                     style={{ minHeight: 40, border: '1px solid rgba(239, 68, 68, 0.2)', color: '#DC2626' }}
                   >
-                    Burahin
+                    I-archive
                   </Button>
                 </div>
               </div>
@@ -1377,10 +1468,10 @@ export function BreedingPage() {
                   value={form.status}
                   onChange={(e) => setForm({ ...form, status: e.target.value })}
                   options={[
+                    ...(editing?.status === 'Kidded' ? [{ value: 'Kidded', label: 'Naitala na ang panganganak', disabled: true }] : []),
                     { value: 'Planned', label: 'Nakaplano pa lamang' },
                     { value: 'Pregnant', label: 'Buntis (Pregnant)' },
-                    { value: 'Kidded', label: 'Nanganak na (Kidded)' },
-                    { value: 'Failed', label: 'Hindi Nabuntis (Failed)' },
+                    { value: 'Failed', label: 'Hindi nabuntis' },
                     { value: 'Monitor', label: 'Naghihintay ng Resulta' },
                   ]}
                 />
@@ -1447,51 +1538,6 @@ export function BreedingPage() {
         <ModalBody>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text-primary, #0F172A)' }}>
-                  Animal ID ng Bagong Silang
-                </label>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '9px 14px',
-                    borderRadius: 'var(--radius-md, 12px)',
-                    background: 'var(--color-surface-elevated, rgba(255, 255, 255, 0.06))',
-                    border: '1.5px solid var(--color-border, rgba(255, 255, 255, 0.15))',
-                    minHeight: 44,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Tag size={16} color="var(--color-primary, #238B45)" />
-                    <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--color-primary, #238B45)', letterSpacing: '0.02em' }}>
-                      {offspringForm.tag_id || 'Bumubuo ng ID...'}
-                    </span>
-                  </div>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: '#10B981',
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      padding: '3px 8px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(16, 185, 129, 0.25)',
-                    }}
-                  >
-                    <CheckCircle2 size={12} color="#10B981" />
-                    Awtomatikong ID
-                  </span>
-                </div>
-                <span style={{ fontSize: 11, color: 'var(--color-text-secondary, #64748B)', marginTop: -2 }}>
-                  Awtomatikong binubuo ng system ang ID ng supling.
-                </span>
-              </div>
-
               <FormField label="Pangalan ng Supling" required>
                 <Input
                   value={offspringForm.name}
@@ -1568,11 +1614,10 @@ export function BreedingPage() {
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog
         open={Boolean(confirmDelete)}
-        title="Burahin ang Record ng Breeding"
-        message="Sigurado ka bang nais mong burahin ang record na ito ng breeding? Hindi na ito maibabalik kapag nabura."
-        confirmLabel="Oo, Burahin"
+        title="I-archive ang record ng breeding?"
+        message="Mananatili ang tala ng breeding sa history at maaari itong ibalik mula sa Archived Records."
+        confirmLabel="I-archive"
         cancelLabel="Huwag Muna"
-        danger
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(null)}
       />

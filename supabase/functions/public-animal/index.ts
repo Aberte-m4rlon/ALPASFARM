@@ -4,110 +4,46 @@ const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Info, Apikey',
+  'Cache-Control': 'no-store',
 };
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 200, headers: corsHeaders });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 200, headers: corsHeaders });
+  if (req.method !== 'GET') {
+    return Response.json({ error: 'Method not allowed.' }, { status: 405, headers: corsHeaders });
   }
 
-  if (req.method !== 'GET') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+  const token = new URL(req.url).searchParams.get('token')?.trim() ?? '';
+  if (!UUID_PATTERN.test(token)) {
+    return Response.json({ error: 'Hindi valid ang QR code.' }, { status: 400, headers: corsHeaders });
+  }
+
+  const projectUrl = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  if (!projectUrl || !anonKey) {
+    return Response.json({ error: 'Hindi pansamantalang mabuksan ang public profile.' }, { status: 503, headers: corsHeaders });
   }
 
   try {
-    const url = new URL(req.url);
-    const animalId = url.searchParams.get('id');
-
-    if (!animalId) {
-      return new Response(JSON.stringify({ error: 'Missing animal id' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-    );
-
-    const { data: animal, error } = await supabase
-      .from('animals')
-      .select(`
-        id, tag_id, name, species, breed, sex, date_of_birth,
-        color_markings, photo_url, weight_kg, health_status,
-        health_risk_score, current_temperature, current_heart_rate,
-        breeding_status, last_mating_date, expected_kidding_date,
-        vaccination_status, last_vaccine_date, next_vaccine_date,
-        notes, archived, created_at, user_id
-      `)
-      .eq('id', animalId)
-      .maybeSingle();
-
+    const supabase = createClient(projectUrl, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await supabase.rpc('get_public_animal_profile', { p_token: token });
     if (error) {
-      return new Response(JSON.stringify({ error: 'Database error' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      console.error('Public QR lookup failed.');
+      return Response.json({ error: 'Hindi pansamantalang mabuksan ang public profile.' }, { status: 503, headers: corsHeaders });
     }
-
-    if (!animal || animal.archived) {
-      return new Response(JSON.stringify({ error: 'Animal not found' }), {
-        status: 404,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const profile = Array.isArray(data) ? data[0] : data;
+    if (!profile || typeof profile !== 'object') {
+      return Response.json({ error: 'Hindi mahanap ang Kambing/Tupa.' }, { status: 404, headers: corsHeaders });
     }
-
-    // Get farm name from settings
-    let farmName = 'AlpasFarm';
-    if (animal.user_id) {
-      const { data: settings } = await supabase
-        .from('settings')
-        .select('farm_name')
-        .eq('user_id', animal.user_id)
-        .maybeSingle();
-      if (settings?.farm_name) farmName = settings.farm_name;
+    if ((profile as Record<string, unknown>).status === 'disabled') {
+      return Response.json({ error: 'Hindi available ang public profile ng hayop.' }, { status: 410, headers: corsHeaders });
     }
-
-    // Return only safe, public fields — no user_id, no internal data
-    return new Response(
-      JSON.stringify({
-        id: animal.id,
-        tag_id: animal.tag_id,
-        name: animal.name,
-        species: animal.species,
-        breed: animal.breed,
-        sex: animal.sex,
-        date_of_birth: animal.date_of_birth,
-        color_markings: animal.color_markings,
-        photo_url: animal.photo_url,
-        weight_kg: animal.weight_kg,
-        health_status: animal.health_status,
-        health_risk_score: animal.health_risk_score,
-        current_temperature: animal.current_temperature,
-        current_heart_rate: animal.current_heart_rate,
-        breeding_status: animal.breeding_status,
-        last_mating_date: animal.last_mating_date,
-        expected_kidding_date: animal.expected_kidding_date,
-        vaccination_status: animal.vaccination_status,
-        last_vaccine_date: animal.last_vaccine_date,
-        next_vaccine_date: animal.next_vaccine_date,
-        notes: animal.notes,
-        farm_name: farmName,
-        registered_on: animal.created_at,
-      }),
-      {
-        status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      },
-    );
-  } catch (err) {
-    return new Response(
-      JSON.stringify({ error: err.message || 'Internal error' }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-    );
+    return Response.json(profile, { status: 200, headers: corsHeaders });
+  } catch {
+    console.error('Public QR request could not be completed.');
+    return Response.json({ error: 'Hindi pansamantalang mabuksan ang public profile.' }, { status: 503, headers: corsHeaders });
   }
 });

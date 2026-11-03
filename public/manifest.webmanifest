@@ -1,7 +1,7 @@
 {
-  "name": "ALPASFARM - Goat & Sheep Farm Management System",
+  "name": "ALPASFARM - Smart Livestock Management System",
   "short_name": "ALPASFARM",
-  "description": "Smart Farm, Healthy Herd - Goat and Sheep Farm Management System",
+  "description": "Smart Livestock Management - Goat and Sheep Farm Management System",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -9,5 +9,8 @@ torchvision>=0.17.0
 ultralytics>=8.3.0
 onnxruntime>=1.19.0
 python-dotenv==1.0.1
+pytesseract==0.3.13
 pydantic==2.10.4
+PyYAML>=6.0.2,<7
+onnx>=1.16.0,<2
 

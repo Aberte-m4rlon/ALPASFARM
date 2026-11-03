@@ -90,7 +90,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 lineHeight: 1.5,
               }}
             >
-              An unexpected error occurred while loading this view. You can reload the page or return to the main dashboard.
+              An unexpected error occurred while loading this view. You can reload the page or return to Goat and Sheep Status (Katayuan ng Kambing at Tupa).
             </p>
 
             {this.state.error?.message && (
@@ -155,7 +155,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 }}
               >
                 <Home size={15} />
-                Dashboard
+                Goat and Sheep Status (Katayuan ng Kambing at Tupa)
               </button>
             </div>
           </div>

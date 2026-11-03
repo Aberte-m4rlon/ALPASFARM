@@ -83,9 +83,10 @@ export function HealthCaseModal({
 
     setIsSubmitting(true);
     try {
-      await createHealthCase({
+      const savedCase = await createHealthCase({
         userId: user.id,
         animalId: currentAnimal.id,
+        caseNumber,
         suspectedCondition: suspectedCondition.trim(),
         confirmedDiagnosis: confirmedDiagnosis.trim() || null,
         dateReported,
@@ -96,7 +97,7 @@ export function HealthCaseModal({
         followUpDate: followUpDate || null,
       });
 
-      toast(`Matagumpay na naitala ang Health Case: ${caseNumber}!`, 'success');
+      toast(`Matagumpay na naitala ang Health Case: ${savedCase.case_number}!`, 'success');
       await refresh();
       if (onCaseCreated) onCaseCreated();
       onClose();
@@ -113,7 +114,7 @@ export function HealthCaseModal({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1000,
+        zIndex: 1100,
         backgroundColor: 'rgba(0, 0, 0, 0.65)',
         backdropFilter: 'blur(5px)',
         display: 'flex',

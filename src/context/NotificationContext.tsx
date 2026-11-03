@@ -73,6 +73,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   );
   const [loading, setLoading] = useState<boolean>(true);
   const isSyncingRef = useRef<boolean>(false);
+  const notificationsRef = useRef(notifications);
+  notificationsRef.current = notifications;
 
   // Calculate unread count (always non-negative)
   const unreadCount = Math.max(
@@ -348,13 +350,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       if (!user || isSyncingRef.current || !alerts.length) return;
       isSyncingRef.current = true;
       try {
-        const synced = await notificationService.syncDailyAlerts(alerts, user.id, notifications);
+        const synced = await notificationService.syncDailyAlerts(alerts, user.id, notificationsRef.current);
+        notificationsRef.current = synced;
         setNotifications(synced);
       } finally {
         isSyncingRef.current = false;
       }
     },
-    [user, notifications]
+    [user]
   );
 
   return (

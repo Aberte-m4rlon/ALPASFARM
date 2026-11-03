@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   X,
@@ -13,12 +13,18 @@ import { Button } from '../../ui/Button';
 import { useToast } from '../../ui/Toast';
 import type { Animal } from '../../../types';
 import { buildAnimalQrPayload } from '../../../lib/animalQr';
+import { supabase } from '../../../lib/supabase';
 
 interface AnimalQRCardModalProps {
   isOpen: boolean;
   onClose: () => void;
   animal: Animal | null;
 }
+
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => HTML_ESCAPE_MAP[character] ?? character);
 
 export function AnimalQRCardModal({
   isOpen,
@@ -28,25 +34,36 @@ export function AnimalQRCardModal({
   const toast = useToast();
   const printRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [publicEnabled, setPublicEnabled] = useState(animal?.public_profile_enabled !== false);
+  const [showBirthDate, setShowBirthDate] = useState(animal?.public_show_birth_date === true);
+  const [savingPublicSetting, setSavingPublicSetting] = useState(false);
 
   // The official QR contains only the registered animal and farm references
   const qrUrl = animal ? buildAnimalQrPayload(animal) : '';
 
   useEffect(() => {
-    if (canvasRef.current && animal && qrUrl) {
+    setPublicEnabled(animal?.public_profile_enabled !== false);
+    setShowBirthDate(animal?.public_show_birth_date === true);
+  }, [animal?.id, animal?.public_profile_enabled, animal?.public_show_birth_date]);
+
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    if (animal && qrUrl && publicEnabled) {
       QRCode.toCanvas(canvasRef.current, qrUrl, {
         width: 200,
         margin: 1,
         color: { dark: '#111827', light: '#ffffff' },
       });
+    } else {
+      canvasRef.current.getContext('2d')?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
     }
-  }, [qrUrl, animal, isOpen]);
+  }, [qrUrl, animal, isOpen, publicEnabled]);
 
   if (!isOpen || !animal) return null;
 
   const downloadQR = () => {
     const canvas = canvasRef.current;
-    if (!canvas) {
+    if (!canvas || !qrUrl || !publicEnabled) {
       toast('Hindi ma-download ang QR code.', 'error');
       return;
     }
@@ -63,7 +80,7 @@ export function AnimalQRCardModal({
 
   const printPassportCard = () => {
     const canvas = canvasRef.current;
-    if (!canvas) {
+    if (!canvas || !qrUrl || !publicEnabled) {
       toast('Hindi mai-print ang QR code.', 'error');
       return;
     }
@@ -73,7 +90,7 @@ export function AnimalQRCardModal({
     if (!win) return;
 
     win.document.write(`<!DOCTYPE html><html><head>
-      <title>QR Tag Card — ${animal.name} (${animal.tag_id})</title>
+      <title>QR Tag Card — ${escapeHtml(animal.name)} (${escapeHtml(animal.tag_id)})</title>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -159,14 +176,14 @@ export function AnimalQRCardModal({
           <img src="${dataUrl}" style="width:200px;height:200px;display:block;" />
         </div>
         <div>
-          <span class="tag-pill">${animal.tag_id}</span>
+          <span class="tag-pill">${escapeHtml(animal.tag_id)}</span>
         </div>
-        <div class="name">${animal.name}</div>
+        <div class="name">${escapeHtml(animal.name)}</div>
         <div class="meta">
-          ${animal.species === 'Goat' ? 'Kambing' : 'Tupa'} · ${animal.breed || 'Standard'} · ${animal.sex === 'Female' ? 'Babae' : 'Lalaki'}
+          ${animal.species === 'Goat' ? 'Kambing' : 'Tupa'} · ${escapeHtml(animal.breed || 'Standard')} · ${animal.sex === 'Female' ? 'Babae' : 'Lalaki'}
         </div>
         <div class="notice">
-          I-scan sa Camera Monitoring para makilala ang hayop at maitala ang pagdaan sa gate.
+          I-scan gamit ang Google Lens o camera app para buksan ang pampublikong profile nang walang login. Gamitin ang Camera Monitoring sa ALPASFARM para sa gate scan.
         </div>
       </div>
     </body></html>`);
@@ -175,6 +192,42 @@ export function AnimalQRCardModal({
     setTimeout(() => {
       win.print();
     }, 350);
+  };
+
+  const togglePublicProfile = async () => {
+    if (!animal || savingPublicSetting) return;
+    setSavingPublicSetting(true);
+    const nextEnabled = !publicEnabled;
+    const { error } = await supabase
+      .from('animals')
+      .update({ public_profile_enabled: nextEnabled })
+      .eq('id', animal.id)
+      .eq('user_id', animal.user_id);
+    setSavingPublicSetting(false);
+    if (error) {
+      toast('Hindi na-update ang public profile. Subukan muli.', 'error');
+      return;
+    }
+    setPublicEnabled(nextEnabled);
+    toast(nextEnabled ? 'Naka-enable na ang public profile.' : 'Naka-disable na ang public profile.', 'success');
+  };
+
+  const toggleBirthDate = async () => {
+    if (!animal || savingPublicSetting) return;
+    setSavingPublicSetting(true);
+    const nextValue = !showBirthDate;
+    const { error } = await supabase
+      .from('animals')
+      .update({ public_show_birth_date: nextValue })
+      .eq('id', animal.id)
+      .eq('user_id', animal.user_id);
+    setSavingPublicSetting(false);
+    if (error) {
+      toast('Hindi na-update ang public information. Subukan muli.', 'error');
+      return;
+    }
+    setShowBirthDate(nextValue);
+    toast(nextValue ? 'Ipinapakita na sa public profile ang petsa ng kapanganakan.' : 'Nakatago na ang petsa ng kapanganakan.', 'success');
   };
 
   return (
@@ -257,6 +310,16 @@ export function AnimalQRCardModal({
 
         {/* Content & QR Card Preview */}
         <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
+          <div style={{ width: '100%', maxWidth: 320, marginBottom: 16, padding: 12, borderRadius: 12, background: publicEnabled ? 'rgba(35,139,69,.08)' : 'rgba(180,35,24,.08)', color: publicEnabled ? '#176b39' : '#b42318', fontSize: 13 }}>
+            {publicEnabled ? 'Public profile: naka-enable' : 'Public profile: naka-disable'}
+            <button type="button" onClick={() => { void togglePublicProfile(); }} disabled={savingPublicSetting} style={{ display: 'block', margin: '8px auto 0', border: 0, background: 'transparent', color: 'inherit', fontWeight: 700, cursor: savingPublicSetting ? 'wait' : 'pointer', textDecoration: 'underline' }}>
+              {savingPublicSetting ? 'Sine-save…' : publicEnabled ? 'I-disable ang public profile' : 'I-enable ang public profile'}
+            </button>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 9, maxWidth: 320, marginBottom: 16, color: 'var(--text, #17231c)', fontSize: 13 }}>
+            <input type="checkbox" checked={showBirthDate} onChange={() => { void toggleBirthDate(); }} disabled={savingPublicSetting} />
+            Ipakita ang petsa ng kapanganakan sa public profile
+          </label>
           <div
             ref={printRef}
             style={{
@@ -289,11 +352,17 @@ export function AnimalQRCardModal({
                 marginBottom: 14,
               }}
             >
-              <canvas
-                id="animal-qr-canvas"
-                ref={canvasRef}
-                style={{ width: 200, height: 200, display: 'block', borderRadius: 8 }}
-              />
+              {qrUrl && publicEnabled ? (
+                <canvas
+                  id="animal-qr-canvas"
+                  ref={canvasRef}
+                  style={{ width: 200, height: 200, display: 'block', borderRadius: 8 }}
+                />
+              ) : (
+                <div style={{ width: 200, height: 200, display: 'grid', placeItems: 'center', color: 'var(--text-secondary, #6b7280)', fontSize: 13, lineHeight: 1.4 }}>
+                  {!qrUrl ? 'I-update muna ang app at database para makagawa ng secure QR.' : 'Hindi available ang QR habang naka-disable ang profile.'}
+                </div>
+              )}
             </div>
 
             <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--text, #111827)', marginBottom: 2 }}>
@@ -310,7 +379,7 @@ export function AnimalQRCardModal({
           </div>
 
           <div style={{ marginTop: 16, fontSize: 12, color: 'var(--text-secondary, #6b7280)', maxWidth: 320 }}>
-            Ilakip ang QR code sa ear tag o card. I-scan ito sa Camera Monitoring para ma-verify ang hayop sa gate.
+            Ilakip ang QR code sa ear tag o card. Puwedeng i-scan gamit ang Google Lens o camera app para makita ang public profile nang walang ALPASFARM login.
           </div>
         </div>
 
@@ -329,6 +398,7 @@ export function AnimalQRCardModal({
             type="button"
             variant="ghost"
             onClick={downloadQR}
+            disabled={!qrUrl || !publicEnabled || savingPublicSetting}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
           >
             <Download size={15} /> I-download ang PNG
@@ -338,6 +408,7 @@ export function AnimalQRCardModal({
             type="button"
             variant="primary"
             onClick={printPassportCard}
+            disabled={!qrUrl || !publicEnabled || savingPublicSetting}
             style={{
               backgroundColor: '#238B45',
               color: '#ffffff',

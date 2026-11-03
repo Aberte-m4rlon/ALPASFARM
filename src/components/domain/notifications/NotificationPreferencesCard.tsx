@@ -45,7 +45,7 @@ const CATEGORY_ROWS: ChannelMatrixRow[] = [
   {
     key: 'vaccination',
     label: 'Iskedyul ng Bakuna (Vaccination)',
-    description: 'Paparating o lampas na sa takdang araw ng bakuna at deworming.',
+    description: 'Paparating o lampas na sa takdang araw ng bakuna.',
     inAppKey: 'vaccination_in_app',
     smsKey: 'vaccination_sms',
     emailKey: 'vaccination_email',
@@ -53,7 +53,7 @@ const CATEGORY_ROWS: ChannelMatrixRow[] = [
   {
     key: 'inventory',
     label: 'Imbentaryo at Pagkaubos (Inventory)',
-    description: 'Mababang stock ng pagkain, gamot, o mga gamit na malapit nang ma-expire.',
+    description: 'Mababang stock ng gamot, bakuna, o mga gamit na malapit nang mag-expire.',
     inAppKey: 'inventory_in_app',
     smsKey: 'inventory_sms',
     emailKey: 'inventory_email',

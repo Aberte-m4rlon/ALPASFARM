@@ -30,8 +30,8 @@ export function DataTable<T extends Record<string, any>>({
   data,
   keyField = 'id',
   loading = false,
-  emptyTitle = 'No records found',
-  emptyDescription = 'There is currently no data to display.',
+  emptyTitle = 'Walang tala',
+  emptyDescription = 'Wala pang impormasyong maipapakita.',
   onRowClick,
   pageSize = 10,
   className = '',
@@ -92,8 +92,9 @@ export function DataTable<T extends Record<string, any>>({
         boxShadow: 'var(--shadow-card, 0 6px 24px rgba(15, 23, 42, 0.06))',
       }}
     >
-      <div style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+      <div className="alpas-data-table-scroll" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
         <table
+          className="alpas-data-table"
           style={{
             width: '100%',
             borderCollapse: 'collapse',
@@ -183,6 +184,7 @@ export function DataTable<T extends Record<string, any>>({
                   {columns.map((col) => (
                     <td
                       key={col.key}
+                      data-label={typeof col.header === 'string' || typeof col.header === 'number' ? String(col.header) : col.key}
                       style={{
                         padding: '14px 18px',
                         color: 'var(--color-text-primary, #0F172A)',
@@ -214,34 +216,26 @@ export function DataTable<T extends Record<string, any>>({
             color: 'var(--color-text-muted, #64748B)',
           }}
         >
-          <div>
-            Showing {(currentPage - 1) * pageSize + 1} to{' '}
-            {Math.min(currentPage * pageSize, sortedData.length)} of {sortedData.length} entries
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
             <Button
               variant="secondary"
               size="sm"
               disabled={currentPage === 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              aria-label="Previous page"
-              style={{ padding: '4px 8px', minHeight: 30 }}
+              aria-label="Nakaraang pahina"
+              style={{ padding: '4px 10px', minHeight: 34 }}
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={14} /> Nakaraan
             </Button>
-            <span style={{ fontWeight: 600, color: 'var(--color-text-primary, #0F172A)', padding: '0 4px' }}>
-              {currentPage} / {totalPages}
-            </span>
             <Button
               variant="secondary"
               size="sm"
               disabled={currentPage === totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              aria-label="Next page"
-              style={{ padding: '4px 8px', minHeight: 30 }}
+              aria-label="Susunod na pahina"
+              style={{ padding: '4px 10px', minHeight: 34 }}
             >
-              <ChevronRight size={14} />
+              Susunod <ChevronRight size={14} />
             </Button>
           </div>
         </div>

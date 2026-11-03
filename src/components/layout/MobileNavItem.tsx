@@ -25,7 +25,7 @@ export function MobileNavItem({
       <div className="mobile-nav-icon-container">
         {icon}
         {badge !== undefined && badge > 0 && (
-          <span className="mobile-nav-badge" aria-label={`${badge} unread notifications`}>
+          <span className="mobile-nav-badge" aria-hidden="true">
             {badge > 99 ? '99+' : badge}
           </span>
         )}
@@ -43,7 +43,7 @@ export function MobileNavItem({
         to={to}
         onClick={onClick}
         className={className}
-        aria-label={ariaLabel || label}
+        aria-label={badge && badge > 0 ? `${ariaLabel || label}, may kailangang tingnan` : ariaLabel || label}
         aria-current={isActive ? 'page' : undefined}
       >
         {content}
@@ -56,7 +56,7 @@ export function MobileNavItem({
       type="button"
       onClick={onClick}
       className={className}
-      aria-label={ariaLabel || label}
+      aria-label={badge && badge > 0 ? `${ariaLabel || label}, may kailangang tingnan` : ariaLabel || label}
     >
       {content}
     </button>

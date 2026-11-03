@@ -6,26 +6,24 @@ import { LandingPage } from './pages/LandingPage';
 import { AuthPage } from './pages/AuthPage';
 import { Dashboard } from './pages/Dashboard';
 import { AnimalsPage } from './pages/AnimalsPage';
+import { MortalityPage } from './pages/MortalityPage';
 import { AnimalProfilePage } from './pages/AnimalProfilePage';
-import { HealthPage } from './pages/HealthPage';
+import { TreatmentsPage } from './pages/TreatmentsPage';
 import { BreedingPage } from './pages/BreedingPage';
-import { WeightsPage } from './pages/WeightsPage';
 import { SalesPage } from './pages/SalesPage';
 import { VaccinationsPage } from './pages/VaccinationsPage';
-import { FeedPage } from './pages/FeedPage';
 import { InventoryPage } from './pages/InventoryPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ReportsPage } from './pages/ReportsPage';
-import { RecommendationsPage } from './pages/RecommendationsPage';
 import { DailyAlertsPage } from './pages/DailyAlertsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicAnimalPage } from './pages/PublicAnimalPage';
 import { ActivityLogPage } from './pages/ActivityLogPage';
+import { ArchivedRecordsPage } from './pages/ArchivedRecordsPage';
 import { AdminPage } from './pages/AdminPage';
 import { MyAIPage } from './pages/MyAIPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { LivestockMonitoringPage } from './pages/LivestockMonitoringPage';
+import { HealthScreeningPage } from './pages/HealthScreeningPage';
 import { ShieldAlert } from 'lucide-react';
 
 // ─── Route guards ──────────────────────────────────────────────────────────────
@@ -153,24 +151,28 @@ function AppRoutes() {
         {/* ── Farm Management routes ── */}
         <Route path="/dashboard" element={<RequireRole allowed={ALL_FARM_ROLES}><Dashboard /></RequireRole>} />
         <Route path="/animals" element={<RequireRole allowed={ALL_FARM_ROLES}><AnimalsPage /></RequireRole>} />
+        <Route path="/mortality" element={<RequireRole allowed={ALL_FARM_ROLES}><MortalityPage /></RequireRole>} />
         <Route path="/animals/:id" element={<RequireRole allowed={ALL_FARM_ROLES}><AnimalProfilePage /></RequireRole>} />
-        <Route path="/health" element={<RequireRole allowed={ALL_FARM_ROLES}><HealthPage /></RequireRole>} />
+        <Route path="/treatments" element={<RequireRole allowed={ALL_FARM_ROLES}><TreatmentsPage /></RequireRole>} />
+        <Route path="/health" element={<Navigate to="/treatments" replace />} />
         <Route path="/breeding" element={<RequireRole allowed={ALL_FARM_ROLES}><BreedingPage /></RequireRole>} />
         <Route path="/sales" element={<RequireRole allowed={ALL_FARM_ROLES}><SalesPage /></RequireRole>} />
-        <Route path="/weights" element={<Navigate to="/sales" replace />} />
+        <Route path="/weights" element={<Navigate to="/animals" replace />} />
         <Route path="/vaccinations" element={<RequireRole allowed={ALL_FARM_ROLES}><VaccinationsPage /></RequireRole>} />
-        <Route path="/feed" element={<RequireRole allowed={ALL_FARM_ROLES}><FeedPage /></RequireRole>} />
+        <Route path="/feed" element={<Navigate to="/inventory" replace />} />
         <Route path="/inventory" element={<RequireRole allowed={ALL_FARM_ROLES}><InventoryPage /></RequireRole>} />
-        <Route path="/analytics" element={<RequireRole allowed={ALL_FARM_ROLES}><AnalyticsPage /></RequireRole>} />
+        <Route path="/analytics" element={<Navigate to="/reports" replace />} />
         <Route path="/reports" element={<RequireRole allowed={ALL_FARM_ROLES}><ReportsPage /></RequireRole>} />
-        <Route path="/recommendations" element={<RequireRole allowed={ALL_FARM_ROLES}><RecommendationsPage /></RequireRole>} />
+        <Route path="/recommendations" element={<Navigate to="/myai" replace />} />
         <Route path="/daily-alerts" element={<RequireRole allowed={ALL_FARM_ROLES}><DailyAlertsPage /></RequireRole>} />
-        <Route path="/notifications" element={<RequireRole allowed={ALL_FARM_ROLES}><NotificationsPage /></RequireRole>} />
-        <Route path="/scanner" element={<RequireRole allowed={ALL_FARM_ROLES}><Navigate to="/livestock-monitoring" replace /></RequireRole>} />
+        <Route path="/notifications" element={<Navigate to="/daily-alerts" replace />} />
+        <Route path="/scanner" element={<Navigate to="/livestock-monitoring" replace />} />
         <Route path="/activity-log" element={<RequireRole allowed={ALL_FARM_ROLES}><ActivityLogPage /></RequireRole>} />
+        <Route path="/archived-records" element={<RequireRole allowed={ALL_FARM_ROLES}><ArchivedRecordsPage /></RequireRole>} />
         <Route path="/settings" element={<RequireRole allowed={ALL_FARM_ROLES}><SettingsPage /></RequireRole>} />
         <Route path="/myai" element={<RequireRole allowed={ALL_FARM_ROLES}><MyAIPage /></RequireRole>} />
-        <Route path="/camera-screening" element={<Navigate to="/livestock-monitoring" replace />} />
+        <Route path="/camera-screening" element={<RequireRole allowed={ALL_FARM_ROLES}><HealthScreeningPage /></RequireRole>} />
+        <Route path="/health-screening" element={<RequireRole allowed={ALL_FARM_ROLES}><HealthScreeningPage /></RequireRole>} />
         <Route path="/livestock-monitoring" element={<RequireRole allowed={ALL_FARM_ROLES}><LivestockMonitoringPage /></RequireRole>} />
 
         {/* ── System Admin routes ── */}

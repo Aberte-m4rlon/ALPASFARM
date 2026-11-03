@@ -1,438 +1,289 @@
-import { useMemo, useState } from 'react';
-import { useFarmData } from '../lib/useFarmData';
-import { formatDate } from '../lib/analytics';
-import { FilterToolbar, FilterSearch, FilterSelect, FilterDateRange, FilterResetButton } from '../components/FilterToolbar';
-import { Download, Printer, Activity, PawPrint, HeartPulse, Scale, Heart, Syringe, Wheat, Milk, Package, type LucideIcon } from 'lucide-react';
-import { Card } from '../components/ui/Card';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity, AlertTriangle, Download, HeartPulse, Milk, Package, PawPrint,
+  Printer, RefreshCw, Scale, Syringe, Wheat, Heart, ShieldCheck, Camera,
+  Bell, Settings, Users, ShoppingCart, Pill,
+} from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { FilterDateRange, FilterResetButton, FilterSearch, FilterSelect, FilterToolbar } from '../components/FilterToolbar';
 import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 
-// ── Activity entry types ──────────────────────────────────────────────────────
+type ActivityCategory = 'Animals' | 'Health' | 'Treatment' | 'Weight' | 'Breeding' | 'Vaccination' | 'Feed' | 'Milk' | 'Inventory' | 'Sales' | 'Camera' | 'Alerts' | 'Authentication' | 'Users' | 'Settings' | 'System';
+type ActivityStatus = 'success' | 'failure';
 
-type ActivityCategory =
-  | 'Animal'
-  | 'Health'
-  | 'Weight'
-  | 'Breeding'
-  | 'Vaccination'
-  | 'Feed'
-  | 'Milk'
-  | 'Inventory';
-
-interface ActivityEntry {
+interface ActivityRecord {
   id: string;
-  date: string;
-  category: ActivityCategory;
+  actor_id: string | null;
+  actor_name: string | null;
+  created_at: string;
+  module: ActivityCategory;
   action: string;
-  description: string;
-  animal?: string;
-  icon: string;
-  color: string;
+  entity_id: string | null;
+  entity_name: string | null;
+  status: ActivityStatus;
+  details: Record<string, unknown> | null;
 }
 
-const CATEGORY_TAGLISH: Record<ActivityCategory, string> = {
-  Animal:      'Kambing at Tupa',
-  Health:      'Kalusugan',
-  Weight:      'Timbang',
-  Breeding:    'Breeding',
-  Vaccination: 'Bakuna',
-  Feed:        'Pakain',
-  Milk:        'Gatas',
-  Inventory:   'Imbentaryo',
+const CATEGORIES: ActivityCategory[] = ['Animals', 'Health', 'Treatment', 'Weight', 'Breeding', 'Vaccination', 'Feed', 'Milk', 'Inventory', 'Sales', 'Camera', 'Alerts', 'Authentication', 'Users', 'Settings', 'System'];
+const CATEGORY_LABELS: Record<ActivityCategory, string> = {
+  Animals: 'Kambing at Tupa', Health: 'Kalusugan', Treatment: 'Gamot', Weight: 'Timbang',
+  Breeding: 'Pagpaparami', Vaccination: 'Bakuna', Feed: 'Pakain', Milk: 'Gatas',
+  Inventory: 'Gamot at gamit', Sales: 'Benta', Camera: 'Camera sa gate', Alerts: 'Mga Paalala',
+  Authentication: 'Pagpasok sa account', Users: 'Mga miyembro', Settings: 'Mga Setting', System: 'Sistema',
 };
-
 const CATEGORY_COLORS: Record<ActivityCategory, string> = {
-  Animal:      '#238B45',
-  Health:      '#176B35',
-  Weight:      '#238B45',
-  Breeding:    '#176B35',
-  Vaccination: '#238B45',
-  Feed:        '#238B45',
-  Milk:        '#176B35',
-  Inventory:   '#238B45',
+  Animals: '#238B45', Health: '#176B35', Treatment: '#B45309', Weight: '#238B45',
+  Breeding: '#7C3AED', Vaccination: '#0284C7', Feed: '#A16207', Milk: '#0D9488',
+  Inventory: '#238B45', Sales: '#176B35', Camera: '#4F46E5', Alerts: '#C2410C',
+  Authentication: '#475569', Users: '#9333EA', Settings: '#64748B', System: '#64748B',
+};
+const CATEGORY_ICONS = {
+  Animals: PawPrint, Health: HeartPulse, Treatment: Pill, Weight: Scale, Breeding: Heart,
+  Vaccination: Syringe, Feed: Wheat, Milk, Inventory: Package, Sales: ShoppingCart,
+  Camera, Alerts: Bell, Authentication: ShieldCheck, Users, Settings, System: Activity,
+};
+const ACTION_LABELS: Record<string, string> = {
+  unknown: 'Iba pang gawain',
+  created: 'Nagdagdag', updated: 'Nag-edit', archived: 'In-archive', restored: 'Ibinalik',
+  deleted: 'Nag-alis', login: 'Pumasok sa account', logout: 'Lumabas sa account',
+  'QR eartag verified': 'Na-verify ang QR eartag',
+  eartag_assigned: 'Itinalaga ang eartag number',
+  eartag_changed: 'Binago ang eartag number',
+  eartag_ocr_verified: 'Na-verify ang eartag number ng camera',
+  unknown_eartag_detected: 'May nakitang hindi rehistradong eartag number',
+  camera_eartag_entry: 'Pumasok sa gate · eartag number verified',
+  camera_eartag_exit: 'Lumabas sa gate · eartag number verified',
+  health_screened: 'Sinuri ang kalagayan ng hayop',
+  monitoring_started: 'Sinimulan ang camera',
+  monitoring_finished: 'Tinapos ang pagsubaybay sa camera',
+  monitoring_cancelled: 'Kinansela ang pagsubaybay sa camera',
+  gate_added: 'Nagdagdag ng camera gate',
+  gate_updated: 'Binago ang camera gate',
+  notification_settings_updated: 'Binago ang notification settings',
+  due_alert_generated: 'Nagpaalala ng inaasahang panganganak',
+  due_alert_acknowledged: 'Sinuri ang paalala ng panganganak',
+  due_date_changed: 'Binago ang inaasahang petsa ng panganganak',
+  birth_confirmed: 'Itinala ang resulta ng panganganak',
+  birth_successful: 'Matagumpay na panganganak',
+  birth_failed: 'Itinala ang failed na panganganak',
+  newborn_registered: 'Nagdagdag ng bagong silang na alaga',
+  multiple_newborns_registered: 'Nagdagdag ng maraming bagong silang na alaga',
+  recorded_deceased: 'Itinala bilang namatay',
+  corrected_deceased_status: 'Itinama ang status ng namatay na hayop',
 };
 
-const CATEGORY_ICON_COMPONENTS: Record<ActivityCategory, LucideIcon> = {
-  Animal:      PawPrint,
-  Health:      HeartPulse,
-  Weight:      Scale,
-  Breeding:    Heart,
-  Vaccination: Syringe,
-  Feed:        Wheat,
-  Milk:        Milk,
-  Inventory:   Package,
-};
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('fil-PH', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
+}
+
+function csvCell(value: string): string {
+  const safe = /^[=+@\-]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function activityEntityLabel(record: ActivityRecord): string {
+  const entity = record.entity_name || (record.entity_id ? 'Tala ng bukid' : '—');
+  const eartagNumber = record.details?.new_eartag_number ?? record.details?.eartag_number;
+  return eartagNumber === undefined || eartagNumber === null ? entity : `${entity} · Eartag ${String(eartagNumber)}`;
+}
 
 export function ActivityLogPage() {
-  const farmData = useFarmData();
-  const [filterCategory, setFilterCategory] = useState<'All' | ActivityCategory>('All');
-  const [filterAnimal, setFilterAnimal] = useState('All');
+  const [records, setRecords] = useState<ActivityRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [filterCategory, setFilterCategory] = useState('All');
+  const [filterUser, setFilterUser] = useState('All');
+  const [filterStatus, setFilterStatus] = useState('All');
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
 
-  // ── Build activity log from all records ─────────────────────────────────────
-  const allActivities = useMemo((): ActivityEntry[] => {
-    const entries: ActivityEntry[] = [];
-    const animalName = (id: string) => farmData.animals.find((a) => a.id === id)?.name ?? 'Hindi Natukoy';
+  const loadActivity = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    setLoadError(null);
+    const { data, error } = await supabase
+      .from('activity_logs')
+      .select('id,actor_id,actor_name,created_at,module,action,entity_id,entity_name,status,details')
+      .order('created_at', { ascending: false })
+      .limit(1000);
+    if (error) {
+      setLoadError('Hindi mabuksan ang talaan ng gawain sa ngayon. Pakisubukan muli o humingi ng tulong sa tagapangasiwa.');
+      setRecords([]);
+    } else {
+      setRecords(((data ?? []) as ActivityRecord[]).map((record) => ({
+        ...record,
+        actor_name: record.actor_name || (record.actor_id ? 'Miyembro ng bukid' : 'Sistema'),
+        module: CATEGORY_LABELS[record.module] ? record.module : 'System',
+        action: ACTION_LABELS[record.action] ? record.action : 'unknown',
+      })));
+    }
+    if (!silent) setLoading(false);
+  }, []);
 
-    // Animals
-    farmData.animals.forEach((a) => {
-      entries.push({
-        id: `animal-${a.id}`,
-        date: a.created_at.split('T')[0],
-        category: 'Animal',
-        action: a.archived ? (a.species === 'Sheep' ? 'Nai-archive ang Tupa' : 'Nai-archive ang Kambing') : (a.species === 'Sheep' ? 'Naidagdag ang Tupa' : 'Naidagdag ang Kambing'),
-        description: `${a.name} (${a.tag_id}) — ${a.species === 'Goat' ? 'Kambing' : 'Tupa'}, ${a.sex === 'Male' ? 'Lalaki' : 'Babae'}${a.breed ? `, ${a.breed}` : ''}`,
-        animal: a.name,
-        icon: 'PawPrint',
-        color: CATEGORY_COLORS.Animal,
-      });
+  useEffect(() => { void loadActivity(); }, [loadActivity]);
+
+  useEffect(() => {
+    let refreshTimer: number | undefined;
+    const refreshQuietly = () => { void loadActivity(true); };
+    const channel = supabase
+      .channel('activity-log-live')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'activity_logs' }, () => {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = window.setTimeout(refreshQuietly, 180);
+      })
+      .subscribe();
+    const fallbackRefresh = window.setInterval(refreshQuietly, 60_000);
+
+    return () => {
+      window.clearTimeout(refreshTimer);
+      window.clearInterval(fallbackRefresh);
+      void supabase.removeChannel(channel);
+    };
+  }, [loadActivity]);
+
+  const users = useMemo(() => {
+    const names = new Map<string, string>();
+    records.forEach((record) => {
+      if (record.actor_id) names.set(record.actor_id, record.actor_name || 'Miyembro ng bukid');
     });
+    return [...names.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [records]);
 
-    // Health records
-    farmData.healthRecords.forEach((r) => {
-      const riskLabel = r.risk_level === 'Critical' ? 'Kritikal' : r.risk_level === 'High' ? 'Mataas' : r.risk_level === 'Moderate' ? 'Katamtaman' : 'Mababa';
-      entries.push({
-        id: `health-${r.id}`,
-        date: r.record_date,
-        category: 'Health',
-        action: 'Naitala ang Pagsusuri sa Kalusugan',
-        description: `${animalName(r.animal_id)} — Antas ng Panganib: ${riskLabel}${r.reasons ? ` · ${r.reasons.split(';')[0].trim()}` : ''}`,
-        animal: animalName(r.animal_id),
-        icon: 'HeartPulse',
-        color: r.risk_level === 'Critical' ? '#EF4444' : r.risk_level === 'High' ? '#EF4444' : r.risk_level === 'Moderate' ? '#F59E0B' : '#238B45',
-      });
-    });
+  const filtered = useMemo(() => records.filter((record) => {
+    const day = record.created_at.slice(0, 10);
+    if (filterCategory !== 'All' && record.module !== filterCategory) return false;
+    if (filterUser !== 'All' && record.actor_id !== filterUser) return false;
+    if (filterStatus !== 'All' && record.status !== filterStatus) return false;
+    if (dateFrom && day < dateFrom) return false;
+    if (dateTo && day > dateTo) return false;
+    const haystack = [record.action, record.module, record.entity_name, record.actor_name, record.entity_id, JSON.stringify(record.details ?? {})].join(' ').toLowerCase();
+    return !search || haystack.includes(search.toLowerCase());
+  }), [records, filterCategory, filterUser, filterStatus, dateFrom, dateTo, search]);
 
-    // Weight records
-    farmData.weightRecords.forEach((r) => {
-      entries.push({
-        id: `weight-${r.id}`,
-        date: r.record_date,
-        category: 'Weight',
-        action: 'Naitala ang Timbang',
-        description: `${animalName(r.animal_id)} — ${r.weight_kg} kg${r.weight_change_kg !== null ? ` (${r.weight_change_kg > 0 ? '+' : ''}${r.weight_change_kg} kg pagbabago)` : ''}`,
-        animal: animalName(r.animal_id),
-        icon: 'Scale',
-        color: CATEGORY_COLORS.Weight,
-      });
-    });
+  useEffect(() => { setPage(1); }, [filterCategory, filterUser, filterStatus, dateFrom, dateTo, search]);
 
-    // Breeding records
-    farmData.breedingRecords.forEach((r) => {
-      const female = animalName(r.animal_id);
-      const partner = r.partner_id ? animalName(r.partner_id) : null;
-      entries.push({
-        id: `breeding-${r.id}`,
-        date: r.mating_date,
-        category: 'Breeding',
-        action: 'Naitala ang Breeding',
-        description: `${female}${partner ? ` × ${partner}` : ''} — Katayuan: ${r.status}${r.expected_kidding_date ? ` · Tinatayang Panganganak: ${formatDate(r.expected_kidding_date)}` : ''}`,
-        animal: female,
-        icon: 'Heart',
-        color: CATEGORY_COLORS.Breeding,
-      });
-    });
-
-    // Vaccinations
-    farmData.vaccinations.forEach((v) => {
-      entries.push({
-        id: `vacc-${v.id}`,
-        date: v.date_given,
-        category: 'Vaccination',
-        action: 'Naibigay ang Bakuna',
-        description: `${animalName(v.animal_id)} — ${v.vaccine_name}${v.veterinarian ? ` · Nagbigay: ${v.veterinarian}` : ''}${v.next_due_date ? ` · Susunod: ${formatDate(v.next_due_date)}` : ''}`,
-        animal: animalName(v.animal_id),
-        icon: 'Syringe',
-        color: CATEGORY_COLORS.Vaccination,
-      });
-    });
-
-    // Feed records
-    farmData.feedRecords.forEach((f) => {
-      entries.push({
-        id: `feed-${f.id}`,
-        date: f.record_date,
-        category: 'Feed',
-        action: 'Naitala ang Pakain',
-        description: `${animalName(f.animal_id)} — ${f.feed_type}, ${f.quantity_kg} kg${f.cost ? ` · ₱${f.cost}` : ''}`,
-        animal: animalName(f.animal_id),
-        icon: 'Wheat',
-        color: CATEGORY_COLORS.Feed,
-      });
-    });
-
-    // Milk records
-    farmData.milkRecords.forEach((m) => {
-      entries.push({
-        id: `milk-${m.id}`,
-        date: m.record_date,
-        category: 'Milk',
-        action: 'Naitala ang Gatas',
-        description: `${animalName(m.animal_id)} — ${m.yield_litres} litro`,
-        animal: animalName(m.animal_id),
-        icon: 'Milk',
-        color: CATEGORY_COLORS.Milk,
-      });
-    });
-
-    // Inventory
-    farmData.inventory.forEach((i) => {
-      entries.push({
-        id: `inv-${i.id}`,
-        date: i.created_at.split('T')[0],
-        category: 'Inventory',
-        action: 'Naidagdag sa Imbentaryo',
-        description: `${i.name} — ${i.category}, ${i.quantity} ${i.unit}${i.supplier ? ` · Supplier: ${i.supplier}` : ''}`,
-        icon: 'Package',
-        color: CATEGORY_COLORS.Inventory,
-      });
-    });
-
-    // Sort by date descending
-    return entries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [farmData]);
-
-  // ── Filters ──────────────────────────────────────────────────────────────────
-  const filtered = useMemo(() => {
-    return allActivities.filter((e) => {
-      if (filterCategory !== 'All' && e.category !== filterCategory) return false;
-      if (filterAnimal !== 'All' && e.animal !== filterAnimal) return false;
-      if (dateFrom && e.date < dateFrom) return false;
-      if (dateTo && e.date > dateTo) return false;
-      if (search && !e.description.toLowerCase().includes(search.toLowerCase()) &&
-          !e.action.toLowerCase().includes(search.toLowerCase())) return false;
-      return true;
-    });
-  }, [allActivities, filterCategory, filterAnimal, dateFrom, dateTo, search]);
-
-  // ── Summary counts ────────────────────────────────────────────────────────────
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    allActivities.forEach((e) => {
-      counts[e.category] = (counts[e.category] ?? 0) + 1;
-    });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const visible = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const categoryCounts = useMemo(() => records.reduce<Record<string, number>>((counts, record) => {
+    counts[record.module] = (counts[record.module] ?? 0) + 1;
     return counts;
-  }, [allActivities]);
+  }, {}), [records]);
 
-  // ── Export CSV ────────────────────────────────────────────────────────────────
+  const resetFilters = () => {
+    setFilterCategory('All'); setFilterUser('All'); setFilterStatus('All');
+    setDateFrom(''); setDateTo(''); setSearch('');
+  };
+
   const handleDownloadCSV = () => {
-    const headers = ['Date', 'Category', 'Action', 'Animal', 'Description'];
-    const rows = filtered.map((e) => [
-      e.date,
-      e.category,
-      e.action,
-      e.animal ?? '',
-      `"${e.description.replace(/"/g, '""')}"`,
-    ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
+    const rows = [
+      ['Petsa at Oras', 'User', 'Aksyon', 'Module', 'Record', 'Status'],
+      ...filtered.map((record) => [
+        formatDateTime(record.created_at), record.actor_name || record.actor_id || 'System',
+        ACTION_LABELS[record.action] || record.action, CATEGORY_LABELS[record.module] || record.module,
+        activityEntityLabel(record), record.status,
+      ]),
+    ];
+    const blob = new Blob([rows.map((row) => row.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `alpasfarm-activity-log-${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `alpasfarm-activity-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
     URL.revokeObjectURL(url);
   };
 
-  // ── Print ────────────────────────────────────────────────────────────────────
   const handlePrint = () => {
-    const rows = filtered.map((e) => `
-      <tr>
-        <td>${e.date}</td>
-        <td><span style="background:${e.color}20;color:${e.color};padding:2px 8px;border-radius:4px;font-weight:600;font-size:11px">${e.category}</span></td>
-        <td>${e.action}</td>
-        <td>${e.animal ?? '—'}</td>
-        <td>${e.description}</td>
-      </tr>`).join('');
-
+    const rows = filtered.map((record) => `<tr><td>${escapeHtml(formatDateTime(record.created_at))}</td><td>${escapeHtml(record.actor_name || record.actor_id || 'System')}</td><td>${escapeHtml(ACTION_LABELS[record.action] || record.action)}</td><td>${escapeHtml(CATEGORY_LABELS[record.module] || record.module)}</td><td>${escapeHtml(activityEntityLabel(record))}</td><td>${escapeHtml(record.status)}</td></tr>`).join('');
     const win = window.open('', '_blank');
     if (!win) return;
-    win.document.write(`
-      <html><head><title>AlpasFarm — Activity Log</title>
-      <style>
-        body { font-family: Arial, sans-serif; font-size: 12px; padding: 24px; color: #1F2937; }
-        h1 { font-size: 20px; margin-bottom: 4px; }
-        p { color: #6B7280; font-size: 12px; margin-bottom: 16px; }
-        table { width: 100%; border-collapse: collapse; }
-        th { background: #F3F4F6; padding: 8px 10px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 2px solid #E5E7EB; }
-        td { padding: 7px 10px; border-bottom: 1px solid #F3F4F6; vertical-align: top; }
-        tr:nth-child(even) td { background: #FAFAFA; }
-        @media print { body { padding: 0; } }
-      </style></head>
-      <body>
-        <h1>AlpasFarm — Activity Log</h1>
-        <p>Generated: ${new Date().toLocaleString()} · Total records: ${filtered.length}</p>
-        <table>
-          <thead><tr><th>Date</th><th>Category</th><th>Action</th><th>Animal</th><th>Description</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </body></html>`);
+    win.document.write(`<html><head><title>ALPASFARM — Activity Log</title><style>body{font-family:Arial,sans-serif;font-size:12px;padding:24px;color:#1f2937}table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #e5e7eb;text-align:left}th{background:#f3f4f6}</style></head><body><h1>ALPASFARM — Activity Log</h1><p>${filtered.length} actual records · ${escapeHtml(new Date().toLocaleString())}</p><table><thead><tr><th>Date / Time</th><th>User</th><th>Action</th><th>Module</th><th>Record</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></body></html>`);
     win.document.close();
     win.print();
   };
 
-  if (farmData.loading) {
-    return <LoadingSpinner fullScreen text="Ikinakarga ang talaan ng mga gawain..." />;
-  }
-
-  const CATEGORIES: ActivityCategory[] = ['Animal', 'Health', 'Weight', 'Breeding', 'Vaccination', 'Feed', 'Milk', 'Inventory'];
-  const animalNames = [...new Set(allActivities.map((e) => e.animal).filter((a): a is string => Boolean(a)))].sort();
+  if (loading) return <LoadingSpinner fullScreen text="Ikinakarga ang totoong activity records..." />;
 
   return (
     <div>
-      {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 800 }}>Talaan ng mga Gawain (Activity Log)</h1>
-          <p style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 13, marginTop: 4 }}>
-            {filtered.length} sa {allActivities.length} mga gawain · Lahat ng aktibidad sa bukid sa iisang lugar
-          </p>
+          <p style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 13, marginTop: 4 }}>{filtered.length} sa {records.length} totoong event · pinakahuling 1,000 record</p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button
-            variant="secondary"
-            onClick={handleDownloadCSV}
-            leftIcon={<Download size={16} />}
-          >
-            I-download ang CSV
-          </Button>
-          <Button
-            variant="primary"
-            onClick={handlePrint}
-            leftIcon={<Printer size={16} />}
-          >
-            I-print
-          </Button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button variant="secondary" onClick={() => void loadActivity()} loading={loading} leftIcon={<RefreshCw size={15} />}>I-refresh</Button>
+          <Button variant="secondary" onClick={handleDownloadCSV} leftIcon={<Download size={15} />}>I-download ang CSV</Button>
+          <Button variant="primary" onClick={handlePrint} leftIcon={<Printer size={15} />}>I-print</Button>
         </div>
       </div>
 
-      {/* Summary cards */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
-        {CATEGORIES.map((cat) => {
-          const IconComp = CATEGORY_ICON_COMPONENTS[cat] ?? Activity;
-          const isSelected = filterCategory === cat;
-          return (
-            <div
-              key={cat}
-              onClick={() => setFilterCategory(isSelected ? 'All' : cat)}
-              style={{
-                padding: '8px 14px',
-                borderRadius: 12,
-                cursor: 'pointer',
-                background: isSelected ? `${CATEGORY_COLORS[cat]}20` : 'var(--color-surface-glass, rgba(255,255,255,0.04))',
-                border: `1.5px solid ${isSelected ? CATEGORY_COLORS[cat] : 'var(--border-light, rgba(255,255,255,0.08))'}`,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <IconComp size={14} color={CATEGORY_COLORS[cat]} />
-              <span style={{ fontSize: 12, fontWeight: 600, color: isSelected ? CATEGORY_COLORS[cat] : 'inherit' }}>
-                {CATEGORY_TAGLISH[cat]}
-              </span>
-              <span style={{ fontSize: 11, background: 'var(--color-surface-elevated, rgba(0,0,0,0.06))', borderRadius: 20, padding: '1px 6px', color: 'var(--color-text-secondary, #475569)' }}>
-                {categoryCounts[cat] ?? 0}
-              </span>
-            </div>
-          );
+      {loadError && <div role="alert" style={{ display: 'flex', gap: 10, padding: '14px 16px', borderRadius: 12, background: 'rgba(239,68,68,0.10)', border: '1px solid rgba(239,68,68,0.30)', marginBottom: 16 }}><AlertTriangle size={16} color="#EF4444" /><span style={{ fontSize: 13 }}>{loadError}</span></div>}
+
+      {!loadError && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+        {CATEGORIES.filter((category) => categoryCounts[category]).map((category) => {
+          const Icon = CATEGORY_ICONS[category];
+          const selected = filterCategory === category;
+          return <button key={category} type="button" onClick={() => setFilterCategory(selected ? 'All' : category)} style={{ padding: '8px 12px', borderRadius: 10, cursor: 'pointer', background: selected ? `${CATEGORY_COLORS[category]}20` : 'var(--color-surface-glass, rgba(255,255,255,0.04))', border: `1px solid ${selected ? CATEGORY_COLORS[category] : 'var(--border-light)'}`, display: 'inline-flex', alignItems: 'center', gap: 6, color: 'inherit' }}><Icon size={14} color={CATEGORY_COLORS[category]} /><span style={{ fontSize: 12, fontWeight: 600 }}>{CATEGORY_LABELS[category]}</span><span style={{ fontSize: 11 }}>{categoryCounts[category]}</span></button>;
         })}
-      </div>
+      </div>}
 
-      {/* One-Row Filters */}
       <FilterToolbar>
-        <FilterSearch
-          placeholder="Maghanap sa talaan ng gawain..."
-          value={search}
-          onChange={setSearch}
-        />
-        <FilterSelect
-          value={filterAnimal}
-          onChange={setFilterAnimal}
-          options={[
-            { value: 'All', label: 'Lahat (Kambing at Tupa)' },
-            ...animalNames.map((n) => ({ value: n, label: n })),
-          ]}
-          ariaLabel="Salain ayon sa Kambing o Tupa"
-          minWidth={150}
-        />
-        <FilterDateRange
-          fromValue={dateFrom}
-          toValue={dateTo}
-          onFromChange={setDateFrom}
-          onToChange={setDateTo}
-        />
-        {(filterCategory !== 'All' || filterAnimal !== 'All' || dateFrom || dateTo || search) && (
-          <FilterResetButton
-            onClick={() => {
-              setFilterCategory('All');
-              setFilterAnimal('All');
-              setDateFrom('');
-              setDateTo('');
-              setSearch('');
-            }}
-          />
-        )}
+        <FilterSearch placeholder="Maghanap sa kasaysayan..." value={search} onChange={setSearch} />
+        <FilterSelect value={filterCategory} onChange={setFilterCategory} options={[{ value: 'All', label: 'Lahat ng gawain' }, ...CATEGORIES.map((category) => ({ value: category, label: CATEGORY_LABELS[category] }))]} ariaLabel="Salain ayon sa gawain" minWidth={160} />
+        <FilterSelect value={filterUser} onChange={setFilterUser} options={[{ value: 'All', label: 'Lahat ng gumawa' }, ...users.map(([id, name]) => ({ value: id, label: name }))]} ariaLabel="Salain ayon sa gumawa" minWidth={160} />
+        <FilterSelect value={filterStatus} onChange={setFilterStatus} options={[{ value: 'All', label: 'Lahat ng status' }, { value: 'success', label: 'Tagumpay' }, { value: 'failure', label: 'Nabigo' }]} ariaLabel="Salain ayon sa status" minWidth={140} />
+        <FilterDateRange fromValue={dateFrom} toValue={dateTo} onFromChange={setDateFrom} onToChange={setDateTo} />
+        {(filterCategory !== 'All' || filterUser !== 'All' || filterStatus !== 'All' || dateFrom || dateTo || search) && <FilterResetButton onClick={resetFilters} />}
       </FilterToolbar>
 
-      {/* Activity table */}
       <Card variant="glass" padding="none">
-        {filtered.length === 0 ? (
-          <EmptyState
-            icon={<Activity size={32} />}
-            title="Walang nahanap na gawain"
-            description="Subukang baguhin ang mga filter o magtala ng bagong gawain sa bukid."
-          />
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.08))', color: 'var(--color-text-secondary, #475569)' }}>
-                  <th style={{ padding: '12px 16px', fontWeight: 600 }}>Petsa</th>
-                  <th style={{ padding: '12px 16px', fontWeight: 600 }}>Kategorya</th>
-                  <th style={{ padding: '12px 16px', fontWeight: 600 }}>Gawain / Aksyon</th>
-                  <th style={{ padding: '12px 16px', fontWeight: 600 }}>Kambing / Tupa</th>
-                  <th style={{ padding: '12px 16px', fontWeight: 600 }}>Deskripsyon</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((e) => {
-                  const IconComp = CATEGORY_ICON_COMPONENTS[e.category] ?? Activity;
-                  return (
-                    <tr key={e.id} style={{ borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.04))' }}>
-                      <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: 'var(--color-text-secondary, #475569)', fontSize: 12 }}>
-                        {formatDate(e.date)}
-                      </td>
-                      <td style={{ padding: '12px 16px' }}>
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          background: `${e.color}15`,
-                          color: e.color,
-                          padding: '3px 8px',
-                          borderRadius: 6,
-                          fontSize: 11,
-                          fontWeight: 700,
-                        }}>
-                          <IconComp size={11} />
-                          {CATEGORY_TAGLISH[e.category]}
-                        </span>
-                      </td>
-                      <td style={{ padding: '12px 16px', fontWeight: 600, fontSize: 13 }}>{e.action}</td>
-                      <td style={{ padding: '12px 16px', fontSize: 12, color: 'var(--color-text-secondary, #475569)' }}>{e.animal ?? '—'}</td>
-                      <td style={{ padding: '12px 16px', fontSize: 12, color: 'var(--color-text-secondary, #475569)', maxWidth: 340 }}>{e.description}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+        {loadError ? <EmptyState icon={<Activity size={32} />} title="Hindi mabuksan ang talaan" description="Pakisubukan muli o humingi ng tulong sa tagapangasiwa." /> : visible.length === 0 ? <EmptyState icon={<Activity size={32} />} title="Wala pang naitalang gawain" description="Lalabas dito ang mga kamakailang pagbabago sa bukid." /> : (
+          <>
+          <div className="activity-table-desktop" style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', minWidth: 850, borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
+              <thead><tr style={{ borderBottom: '1px solid var(--border-light)', color: 'var(--color-text-secondary, #475569)' }}><th style={{ padding: '12px 16px' }}>Petsa / Oras</th><th style={{ padding: '12px 16px' }}>Gumawa</th><th style={{ padding: '12px 16px' }}>Gawain</th><th style={{ padding: '12px 16px' }}>Bahagi</th><th style={{ padding: '12px 16px' }}>Tala</th><th style={{ padding: '12px 16px' }}>Resulta</th></tr></thead>
+              <tbody>{visible.map((record) => {
+                const category = CATEGORY_LABELS[record.module] || record.module;
+                const color = CATEGORY_COLORS[record.module] || '#64748B';
+                const Icon = CATEGORY_ICONS[record.module] || Activity;
+                return <tr key={record.id} style={{ borderBottom: '1px solid var(--border-light, rgba(255,255,255,0.05))' }}><td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: 'var(--color-text-secondary, #475569)', fontSize: 12 }}>{formatDateTime(record.created_at)}</td><td style={{ padding: '12px 16px', fontSize: 12 }}>{record.actor_name || (record.actor_id ? `${record.actor_id.slice(0, 8)}…` : 'System')}</td><td style={{ padding: '12px 16px', fontWeight: 600 }}>{ACTION_LABELS[record.action] || record.action}</td><td style={{ padding: '12px 16px' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color, fontSize: 11, fontWeight: 700 }}><Icon size={12} />{category}</span></td><td style={{ padding: '12px 16px', fontSize: 12 }}>{activityEntityLabel(record)}</td><td style={{ padding: '12px 16px', fontSize: 12, color: record.status === 'success' ? '#16A34A' : '#DC2626' }}>{record.status === 'success' ? 'Tagumpay' : 'Nabigo'}</td></tr>;
+              })}</tbody>
             </table>
           </div>
+          <div className="activity-cards-mobile">
+            {visible.map((record) => {
+              const category = CATEGORY_LABELS[record.module] || record.module;
+              const Icon = CATEGORY_ICONS[record.module] || Activity;
+              return (
+                <article className="activity-mobile-card" key={record.id}>
+                  <div className="activity-mobile-card-heading">
+                    <strong>{ACTION_LABELS[record.action] || record.action}</strong>
+                    <span className={record.status === 'success' ? 'is-success' : 'is-failure'}>{record.status === 'success' ? 'Tagumpay' : 'Nabigo'}</span>
+                  </div>
+                  <div className="activity-mobile-card-meta"><span><Icon size={14} /> {category}</span><time>{formatDateTime(record.created_at)}</time></div>
+                  <div className="activity-mobile-card-details">
+                    <span>{activityEntityLabel(record)}</span>
+                    <span>Gumawa: {record.actor_name || 'System'}</span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          </>
         )}
       </Card>
+
+      {!loadError && filtered.length > pageSize && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}><Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Nakaraan</Button><Button variant="secondary" size="sm" disabled={page >= pageCount} onClick={() => setPage((current) => Math.min(pageCount, current + 1))}>Susunod</Button></div>}
     </div>
   );
 }

@@ -24,7 +24,7 @@ export interface AlpasFarmLogoProps {
 }
 
 const LOGO_SRC = '/alpasfarm-logo.png';
-const DEFAULT_ALT = 'ALPASFARM – Smart Farm, Healthy Herd';
+const DEFAULT_ALT = 'ALPASFARM – Smart Livestock Management System';
 
 export const AlpasFarmLogo: React.FC<AlpasFarmLogoProps> = ({
   size = 'md',
@@ -100,6 +100,7 @@ export const AlpasFarmLogo: React.FC<AlpasFarmLogoProps> = ({
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
+        position: 'relative',
         cursor: onClick ? 'pointer' : 'default',
         userSelect: 'none',
         lineHeight: 0,
@@ -107,20 +108,25 @@ export const AlpasFarmLogo: React.FC<AlpasFarmLogoProps> = ({
       }}
       title={alt}
     >
-      <img
-        src={LOGO_SRC}
-        alt={alt}
-        className="alpas-official-logo-img"
-        loading="eager"
-        decoding="async"
-        style={{
-          width: 'auto',
-          height: 'auto',
-          maxWidth: '100%',
-          objectFit: 'contain',
-          display: 'block',
-        }}
-      />
+      <span className="alpas-logo-art">
+        <img
+          src={LOGO_SRC}
+          alt={alt}
+          className="alpas-official-logo-img"
+          loading="eager"
+          decoding="async"
+          style={{
+            width: 'auto',
+            height: 'auto',
+            maxWidth: '100%',
+            objectFit: 'contain',
+            display: 'block',
+          }}
+        />
+        <span className="alpas-official-logo-tagline" aria-hidden="true">
+          SMART LIVESTOCK MANAGEMENT
+        </span>
+      </span>
     </div>
   );
 };

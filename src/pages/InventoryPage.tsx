@@ -1,6 +1,7 @@
-import { useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useMemo, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useFarmData } from '../lib/useFarmData';
+import { isAnimalActive } from '../lib/animalLifecycle';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/Toast';
@@ -14,33 +15,28 @@ import { GoatIcon } from '../components/layout/GoatIcon';
 import {
   Plus,
   Pencil,
-  Trash2,
+  Archive,
   History,
   TrendingDown,
   TrendingUp,
   PackageX,
   Package,
   PawPrint,
-  Wheat,
   Pill,
   Wrench,
-  ShieldAlert,
   AlertTriangle,
-  CheckCircle2,
   Baby,
   Scale,
   ArrowRight,
   ChevronDown,
   ChevronUp,
   Layers,
-  HeartPulse,
   Heart,
   DollarSign,
 } from 'lucide-react';
 import { inventoryStatus, formatDate, ageLabel } from '../lib/analytics';
 import { createNotification } from '../lib/recommendations';
-import { AnimalHealthBadge } from '../components/domain/animals/AnimalHealthBadge';
-import type { InventoryItem, InventoryCategory, InventoryTransaction, Animal, HealthRecord } from '../types';
+import type { InventoryItem, InventoryCategory, InventoryTransaction } from '../types';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -62,6 +58,16 @@ function txLabel(type: InventoryTransaction['type']): string {
     RETURN: 'Ibinalik (Returned)',
   };
   return map[type];
+}
+
+function farmerInventoryStatus(status: ReturnType<typeof inventoryStatus>): string {
+  switch (status.status) {
+    case 'Expired': return 'Paso na';
+    case 'Out of Stock': return 'Ubos na';
+    case 'Expiring Soon': return status.daysToExpiry === 0 ? 'Mapapaso ngayon' : `Mapapaso sa ${status.daysToExpiry} araw`;
+    case 'Low Stock': return 'Kaunti na';
+    default: return 'Sapat pa';
+  }
 }
 
 /** Calculate totals for one item from its transactions */
@@ -87,42 +93,9 @@ function getAgeMonths(dob: string | null | undefined): number | null {
   return months >= 0 ? months : 0;
 }
 
-function getAnimalHealthClassification(
-  animal: Animal,
-  healthRecords: HealthRecord[],
-): 'Healthy' | 'Monitor' | 'Needs Attention' {
-  const animalRecords = healthRecords.filter((h) => h.animal_id === animal.id);
-  const latestRecord = animalRecords.length > 0
-    ? [...animalRecords].sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime())[0]
-    : null;
-
-  const score = Math.max(animal.health_risk_score ?? 0, latestRecord?.risk_score ?? 0);
-  const status = animal.health_status;
-  const recRisk = latestRecord?.risk_level;
-
-  const isHigh =
-    status === 'Critical' ||
-    (status === 'At Risk' && score >= 50) ||
-    recRisk === 'High' ||
-    recRisk === 'Critical' ||
-    score >= 50;
-
-  if (isHigh) return 'Needs Attention';
-
-  const isMonitor =
-    status === 'Monitor' ||
-    status === 'At Risk' ||
-    recRisk === 'Moderate' ||
-    score >= 25;
-
-  if (isMonitor) return 'Monitor';
-
-  return 'Healthy';
-}
-
 const emptyForm = {
   name: '',
-  category: 'Feed' as InventoryCategory,
+  category: 'Other' as InventoryCategory,
   quantity: '',
   unit: 'kg',
   minimum_stock: '',
@@ -140,13 +113,24 @@ export function InventoryPage() {
   const { user, profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
   const toast = useToast();
+  const location = useLocation();
   const navigate = useNavigate();
 
   const warningDays = farmData.settings?.expiry_warning_days ?? 15;
-  const allTx = farmData.inventoryTransactions;
+  // Legacy feed rows stay in Supabase for historical integrity, but are no longer
+  // part of current inventory workflows or stock summaries.
+  const operationalInventory = useMemo(
+    () => farmData.inventory.filter((item) => !/^feed$/i.test((item.category || '').trim())),
+    [farmData.inventory],
+  );
+  const operationalItemIds = useMemo(() => new Set(operationalInventory.map((item) => item.id)), [operationalInventory]);
+  const allTx = useMemo(
+    () => farmData.inventoryTransactions.filter((transaction) => operationalItemIds.has(transaction.inventory_item_id)),
+    [farmData.inventoryTransactions, operationalItemIds],
+  );
 
-  // Active view tab: 'all' | 'livestock' | 'feeds' | 'health' | 'equipment'
-  const [activeTab, setActiveTab] = useState<'all' | 'livestock' | 'feeds' | 'health' | 'equipment'>('all');
+  // Active view tab: 'all' | 'livestock' | 'health' | 'equipment'
+  const [activeTab, setActiveTab] = useState<'all' | 'livestock' | 'health' | 'equipment'>('all');
   const [showAnimalsRoster, setShowAnimalsRoster] = useState(false);
 
   // ── Add/Edit modal ──
@@ -167,7 +151,6 @@ export function InventoryPage() {
   const [consumeItem, setConsumeItem] = useState<InventoryItem | null>(null);
   const [consumeQty, setConsumeQty] = useState('');
   const [consumeReason, setConsumeReason] = useState('');
-  const [consumeDate, setConsumeDate] = useState(new Date().toISOString().split('T')[0]);
   const [consumeAnimalId, setConsumeAnimalId] = useState('');
   const [consumeSaving, setConsumeSaving] = useState(false);
 
@@ -193,9 +176,9 @@ export function InventoryPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItem, setHistoryItem] = useState<InventoryItem | null>(null);
 
-  // ── Dynamic Livestock Metrics (Computed from animals & clinical tables) ─────
+  // ── Dynamic livestock metrics from saved animal and breeding records ────────
   const activeAnimals = useMemo(() => {
-    return farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+    return farmData.animals.filter(isAnimalActive);
   }, [farmData.animals]);
 
   const livestockMetrics = useMemo(() => {
@@ -244,18 +227,6 @@ export function InventoryPage() {
       (r) => r.status === 'Pregnant' && r.expected_kidding_date,
     ).length;
 
-    // Health condition counts
-    let healthyCount = 0;
-    let monitorCount = 0;
-    let needsAttentionCount = 0;
-
-    for (const a of activeAnimals) {
-      const cls = getAnimalHealthClassification(a, farmData.healthRecords);
-      if (cls === 'Needs Attention') needsAttentionCount++;
-      else if (cls === 'Monitor') monitorCount++;
-      else healthyCount++;
-    }
-
     return {
       total,
       goats,
@@ -269,29 +240,11 @@ export function InventoryPage() {
       breedingFemales,
       breedingMales,
       expectedKidding,
-      healthyCount,
-      monitorCount,
-      needsAttentionCount,
     };
-  }, [activeAnimals, farmData.breedingRecords, farmData.healthRecords]);
-
-  // ── Physical Farm Stocks Metrics ─────────────────────────────────────────────
-  const totalFeedKg = useMemo(() => {
-    return farmData.inventory
-      .filter((i) => {
-        const cat = (i.category || '').toLowerCase();
-        return cat === 'feed' || cat.includes('feed') || cat.includes('hay') || cat.includes('pakain');
-      })
-      .reduce((sum, item) => {
-        const q = Number(item.quantity) || 0;
-        const u = (item.unit || '').toLowerCase();
-        if (u.includes('bag') || u.includes('sack')) return sum + q * 50;
-        return sum + q;
-      }, 0);
-  }, [farmData.inventory]);
+  }, [activeAnimals, farmData.breedingRecords]);
 
   const healthSuppliesStats = useMemo(() => {
-    const healthItems = farmData.inventory.filter((i) => {
+    const healthItems = operationalInventory.filter((i) => {
       const c = (i.category || '').toLowerCase();
       return (
         c === 'medicine' ||
@@ -317,10 +270,10 @@ export function InventoryPage() {
       suppCount,
       totalUnits,
     };
-  }, [farmData.inventory]);
+  }, [operationalInventory]);
 
   const equipmentToolsStats = useMemo(() => {
-    const items = farmData.inventory.filter((i) => {
+    const items = operationalInventory.filter((i) => {
       const c = (i.category || '').toLowerCase();
       return (
         c === 'equipment' ||
@@ -342,16 +295,12 @@ export function InventoryPage() {
       suppliesCount,
       totalUnits,
     };
-  }, [farmData.inventory]);
+  }, [operationalInventory]);
 
   // ── Filtered Physical Inventory list ────────────────────────────────────────
   const filtered = useMemo(() => {
-    return farmData.inventory
+    return operationalInventory
       .filter((i) => {
-        if (activeTab === 'feeds') {
-          const c = (i.category || '').toLowerCase();
-          return c === 'feed' || c.includes('feed') || c.includes('hay');
-        }
         if (activeTab === 'health') {
           const c = (i.category || '').toLowerCase();
           return c === 'medicine' || c === 'vaccines' || c === 'vitamins' || c === 'supplements';
@@ -375,11 +324,11 @@ export function InventoryPage() {
           (i.supplier ?? '').toLowerCase().includes(search.toLowerCase()),
       )
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [farmData.inventory, activeTab, fCategory, fStatus, search, warningDays]);
+  }, [operationalInventory, activeTab, fCategory, fStatus, search, warningDays]);
 
   // ── Financial and stock summary ─────────────────────────────────────────────
   const summary = useMemo(() => {
-    const inv = farmData.inventory;
+    const inv = operationalInventory;
     const warningDaysLocal = warningDays;
     const lowStock = inv.filter((i) => inventoryStatus(i, warningDaysLocal).status === 'Low Stock').length;
     const outOfStock = inv.filter((i) => inventoryStatus(i, warningDaysLocal).status === 'Out of Stock').length;
@@ -465,7 +414,7 @@ export function InventoryPage() {
       currentInventoryValue,
       byCategory,
     };
-  }, [farmData.inventory, allTx, warningDays]);
+  }, [operationalInventory, allTx, warningDays]);
 
   // ── Core transaction helper ─────────────────────────────────────────────────
   const recordTransaction = async (
@@ -483,39 +432,20 @@ export function InventoryPage() {
       toast('Walang pahintulot sa gamit na ito sa imbentaryo.', 'danger');
       return null;
     }
-    const sign = txSign(type);
-    const prevStock = Number(item.quantity);
-    const newStock = sign === '+' ? prevStock + qty : prevStock - qty;
-
-    if (newStock < 0) {
-      toast(`Kulang ang stock. Natitira: ${prevStock} ${item.unit}, Nais kunin: ${qty} ${item.unit}.`, 'danger');
-      return null;
-    }
-
-    const { error: txErr } = await supabase.from('inventory_transactions').insert({
-      user_id: user.id,
-      inventory_item_id: item.id,
-      type,
-      quantity: qty,
-      unit: item.unit,
-      reason: reason || null,
-      notes: notes || null,
-      previous_stock: prevStock,
-      new_stock: newStock,
-      cost_per_unit: costPerUnit ?? item.cost ?? null,
-      reference_type: referenceType ?? null,
-      reference_id: referenceId ?? null,
+    const { data, error } = await supabase.rpc('record_inventory_transaction', {
+      p_user_id: item.user_id,
+      p_inventory_item_id: item.id,
+      p_type: type,
+      p_quantity: qty,
+      p_reason: reason || null,
+      p_notes: notes || null,
+      p_cost_per_unit: costPerUnit ?? item.cost ?? null,
+      p_reference_type: referenceType ?? null,
+      p_reference_id: referenceId ?? null,
     });
-    if (txErr) throw txErr;
-
-    let invQuery = supabase.from('inventory').update({ quantity: newStock }).eq('id', item.id);
-    if (!isSuperAdmin) {
-      invQuery = invQuery.eq('user_id', user.id);
-    }
-    const { error: invErr } = await invQuery;
-    if (invErr) throw invErr;
-
-    return { newStock };
+    if (error) throw error;
+    if (!data?.success) throw new Error('Hindi nakumpirma ang inventory transaction.');
+    return { newStock: Number(data.new_stock) };
   };
 
   // ── Consume (Usage) ─────────────────────────────────────────────────────────
@@ -523,7 +453,6 @@ export function InventoryPage() {
     setConsumeItem(item);
     setConsumeQty('');
     setConsumeReason('');
-    setConsumeDate(new Date().toISOString().split('T')[0]);
     setConsumeAnimalId('');
     setConsumeOpen(true);
   };
@@ -572,19 +501,6 @@ export function InventoryPage() {
         return;
       }
 
-      // Link to clinical health audit trail if used for animal
-      if (targetAnimal) {
-        await supabase.from('health_records').insert({
-          user_id: user.id,
-          animal_id: targetAnimal.id,
-          record_date: consumeDate || new Date().toISOString().split('T')[0],
-          reasons: [`Paggamit ng Imbentaryo: ${consumeItem.name}`],
-          notes: `Ibinigay/Ginamit ang ${qty} ${consumeItem.unit} ng ${consumeItem.name}. Dahilan: ${consumeReason || 'Gamot / Suporta sa kalusugan'}.`,
-          risk_level: 'Low',
-          risk_score: 0,
-        });
-      }
-
       const updatedItem = { ...consumeItem, quantity: result.newStock };
       const nextStatus = inventoryStatus(updatedItem, warningDays);
       if (nextStatus.status !== 'OK') {
@@ -601,8 +517,8 @@ export function InventoryPage() {
       toast(`Naitala: −${qty} ${consumeItem.unit} ng ${consumeItem.name}. Natitira: ${result.newStock} ${consumeItem.unit}.`, 'success');
       setConsumeOpen(false);
       farmData.refresh();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Hindi maitala ang paggamit.', 'danger');
+    } catch {
+      toast('Hindi naitala ang paggamit ng gamit. Suriin ang dami at subukan muli.', 'danger');
     } finally {
       setConsumeSaving(false);
     }
@@ -620,7 +536,11 @@ export function InventoryPage() {
   };
 
   const handleStockIn = async () => {
-    if (!stockInItem || stockInSaving) return;
+    if (!stockInItem || stockInSaving || !user) return;
+    if (!isSuperAdmin && stockInItem.user_id !== user.id) {
+      toast('Walang pahintulot sa gamit na ito.', 'danger');
+      return;
+    }
     const qty = Number(stockInQty);
     if (!stockInQty || isNaN(qty) || qty <= 0) {
       toast('Maglagay ng wastong dami.', 'danger');
@@ -635,27 +555,25 @@ export function InventoryPage() {
         stockInNotes,
       ].filter(Boolean).join(' | ') || null;
 
-      const result = await recordTransaction(stockInItem, 'STOCK_IN', qty, 'Stock replenishment', notes, costPerUnit);
-      if (!result) {
-        setStockInSaving(false);
-        return;
-      }
+      const { data, error } = await supabase.rpc('record_inventory_stock_in', {
+        p_user_id: stockInItem.user_id,
+        p_inventory_item_id: stockInItem.id,
+        p_quantity: qty,
+        p_reason: 'Stock replenishment',
+        p_notes: notes,
+        p_cost_per_unit: costPerUnit ?? null,
+        p_supplier: stockInSupplier || null,
+        p_purchase_date: stockInDate || null,
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error('Hindi nakumpirma ang pagpasok ng stock at history nito.');
+      const newStock = Number(data.new_stock);
 
-      if (stockInSupplier || stockInCost) {
-        await supabase
-          .from('inventory')
-          .update({
-            ...(stockInSupplier ? { supplier: stockInSupplier } : {}),
-            ...(costPerUnit ? { cost: costPerUnit } : {}),
-          })
-          .eq('id', stockInItem.id);
-      }
-
-      toast(`Naidagdag ang ${qty} ${stockInItem.unit} sa ${stockInItem.name}. Bagong stock: ${result.newStock} ${stockInItem.unit}.`, 'success');
+      toast(`Naidagdag ang ${qty} ${stockInItem.unit} sa ${stockInItem.name}. Bagong stock: ${newStock} ${stockInItem.unit}.`, 'success');
       setStockInOpen(false);
       farmData.refresh();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Hindi maidagdag ang stock.', 'danger');
+    } catch {
+      toast('Hindi nadagdag ang stock. Suriin ang dami at subukan muli.', 'danger');
     } finally {
       setStockInSaving(false);
     }
@@ -695,8 +613,8 @@ export function InventoryPage() {
       toast(`Nabawas ang ${qty} ${removeItem.unit} mula sa ${removeItem.name}. Natitira: ${result.newStock} ${removeItem.unit}.`, 'success');
       setRemoveOpen(false);
       farmData.refresh();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Hindi maitala ang pagbawas.', 'danger');
+    } catch {
+      toast('Hindi naitala ang bawas sa stock. Suriin ang dami at subukan muli.', 'danger');
     } finally {
       setRemoveSaving(false);
     }
@@ -725,6 +643,14 @@ export function InventoryPage() {
     setErrors({});
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('action') === 'add') {
+      openAdd();
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.search]);
 
   const openEdit = (item: InventoryItem) => {
     setEditing(item);
@@ -757,71 +683,36 @@ export function InventoryPage() {
     if (!validate() || !user) return;
     setSaving(true);
     try {
-      const payload = {
-        user_id: user.id,
-        name: form.name.trim(),
-        category: form.category,
-        quantity: Number(form.quantity),
-        unit: form.unit.trim() || 'kg',
-        minimum_stock: Number(form.minimum_stock) || 0,
-        purchase_date: form.purchase_date || null,
-        expiry_date: form.expiry_date || null,
-        supplier: form.supplier.trim() || null,
-        cost: form.cost ? Number(form.cost) : null,
-        notes: form.notes.trim() || null,
-      };
-
       if (editing) {
         if (!isSuperAdmin && editing.user_id !== user.id) {
           toast('Walang pahintulot na i-edit ang gamit na ito.', 'danger');
           return;
         }
-
-        const qtyDiff = Number(form.quantity) - Number(editing.quantity);
-        let updateQuery = supabase.from('inventory').update(payload).eq('id', editing.id);
-        if (!isSuperAdmin) {
-          updateQuery = updateQuery.eq('user_id', user.id);
-        }
-        const { error } = await updateQuery;
-        if (error) throw error;
-
-        if (qtyDiff !== 0) {
-          await supabase.from('inventory_transactions').insert({
-            user_id: user.id,
-            inventory_item_id: editing.id,
-            type: qtyDiff > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
-            quantity: Math.abs(qtyDiff),
-            unit: editing.unit,
-            reason: 'Manual adjustment via edit',
-            previous_stock: Number(editing.quantity),
-            new_stock: Number(form.quantity),
-          });
-        }
-        toast('Matagumpay na na-update ang gamit sa imbentaryo.', 'success');
-      } else {
-        const { data: inserted, error } = await supabase.from('inventory').insert(payload).select().maybeSingle();
-        if (error) throw error;
-
-        if (inserted && Number(form.quantity) > 0) {
-          await supabase.from('inventory_transactions').insert({
-            user_id: user.id,
-            inventory_item_id: inserted.id,
-            type: 'STOCK_IN',
-            quantity: Number(form.quantity),
-            unit: form.unit,
-            reason: 'Initial stock entry',
-            previous_stock: 0,
-            new_stock: Number(form.quantity),
-            cost_per_unit: form.cost ? Number(form.cost) : null,
-          });
-        }
-        toast('Matagumpay na naidagdag sa imbentaryo.', 'success');
       }
+
+      const { data, error } = await supabase.rpc('save_inventory_item', {
+        p_user_id: editing?.user_id ?? user.id,
+        p_inventory_item_id: editing?.id ?? null,
+        p_name: form.name.trim(),
+        p_category: form.category,
+        p_quantity: Number(form.quantity),
+        p_unit: form.unit.trim() || 'kg',
+        p_minimum_stock: Number(form.minimum_stock) || 0,
+        p_purchase_date: form.purchase_date || null,
+        p_expiry_date: form.expiry_date || null,
+        p_supplier: form.supplier.trim() || null,
+        p_cost: form.cost ? Number(form.cost) : null,
+        p_notes: form.notes.trim() || null,
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error('Hindi nakumpirma ang pag-save ng item at stock history.');
+
+      toast(editing ? 'Matagumpay na na-update ang gamit sa imbentaryo.' : 'Matagumpay na naidagdag sa imbentaryo.', 'success');
 
       setModalOpen(false);
       farmData.refresh();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Hindi mai-save ang item.', 'danger');
+    } catch {
+      toast('Hindi na-save ang gamit. Suriin ang impormasyon at subukan muli.', 'danger');
     } finally {
       setSaving(false);
     }
@@ -830,23 +721,19 @@ export function InventoryPage() {
   const handleDelete = async () => {
     if (!confirmDelete || !user) return;
     try {
-      let txDel = supabase.from('inventory_transactions').delete().eq('inventory_item_id', confirmDelete.id);
-      if (!isSuperAdmin) {
-        txDel = txDel.eq('user_id', user.id);
-      }
-      await txDel;
-
-      let invDel = supabase.from('inventory').delete().eq('id', confirmDelete.id);
+      let invDel = supabase.from('inventory').update({
+        archived_at: new Date().toISOString(), archived_by: user.id,
+      }).eq('id', confirmDelete.id);
       if (!isSuperAdmin) {
         invDel = invDel.eq('user_id', user.id);
       }
       const { error } = await invDel;
       if (error) throw error;
-      toast('Matagumpay na nabura ang gamit sa imbentaryo.', 'success');
+      toast('In-archive ang item. Nananatili ang stock at transaction history; maaari itong ibalik sa Archived Records.', 'success');
       setConfirmDelete(null);
       farmData.refresh();
     } catch {
-      toast('Hindi mabura ang item.', 'danger');
+      toast('Hindi ma-archive ang item.', 'danger');
     }
   };
 
@@ -858,7 +745,7 @@ export function InventoryPage() {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <h1 style={{ fontSize: 24, fontWeight: 900, margin: 0, letterSpacing: '-0.4px', color: 'var(--color-text-primary, #0F172A)' }}>
-              Farm Inventory
+              Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
             </h1>
             <span
               style={{
@@ -872,11 +759,11 @@ export function InventoryPage() {
                 letterSpacing: '0.4px',
               }}
             >
-              Buod ng Bukid
+              Mga Pangunahing Pangangailangan
             </span>
           </div>
           <p style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 13, marginTop: 4, marginBottom: 0 }}>
-            Buod ng lahat ng mayroon sa bukid (Kambing at Tupa, Pakain, Gamot, at Kagamitan).
+            Mga bakuna, gamot, kagamitan, at suplay para sa mga kambing at tupa.
           </p>
         </div>
 
@@ -906,7 +793,7 @@ export function InventoryPage() {
       {/* ── Main Inventory Overview (Top 6 Cards) ── */}
       <div>
         <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.6px', color: 'var(--color-text-secondary, #64748B)', marginBottom: 8 }}>
-          Pangkalahatang Buod ng Bukid (General Farm Overview)
+          Mahahalagang Tala ng Bukid
         </div>
         <div className="dashboard-stats stats-grid gen-inv-grid mobile-stats-grid-3">
           {/* 1. Livestock */}
@@ -924,22 +811,7 @@ export function InventoryPage() {
             </div>
           </div>
 
-          {/* 2. Feed */}
-          <div className="kpi-card" onClick={() => setActiveTab('feeds')} style={{ cursor: 'pointer' }}>
-            <div className="kpi-top">
-              <div className="kpi-icon orange">
-                <Wheat size={18} />
-              </div>
-              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary, #176B35)' }}>Feed</span>
-            </div>
-            <div className="kpi-value">
-              {totalFeedKg.toLocaleString('en-PH', { maximumFractionDigits: 1 })} <span style={{ fontSize: 14 }}>kg</span>
-            </div>
-            <div className="kpi-label">Reserbang Pakain</div>
-            <div className="kpi-delta up">Kabuuang pakain sa bukid</div>
-          </div>
-
-          {/* 3. Health Supplies */}
+          {/* 2. Health Supplies */}
           <div className="kpi-card" onClick={() => setActiveTab('health')} style={{ cursor: 'pointer' }}>
             <div className="kpi-top">
               <div className="kpi-icon red">
@@ -960,12 +832,12 @@ export function InventoryPage() {
               <div className="kpi-icon blue">
                 <Package size={18} />
               </div>
-              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary, #176B35)' }}>Farm Supplies</span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary, #176B35)' }}>Pangunahing Pangangailangan</span>
             </div>
             <div className="kpi-value">{equipmentToolsStats.suppliesCount} <span style={{ fontSize: 14 }}>uri</span></div>
-            <div className="kpi-label">Suplay sa Bukid</div>
+            <div className="kpi-label">Suplay para sa Alaga</div>
             <div className="kpi-delta up">
-              Materyales at gamit sa bukid
+              Mga kailangang suplay para sa kambing at tupa
             </div>
           </div>
 
@@ -1030,7 +902,7 @@ export function InventoryPage() {
       `}</style>
 
       {/* ── Active Alerts Strip ── */}
-      {(livestockMetrics.needsAttentionCount > 0 || summary.lowStock > 0 || summary.expired > 0 || summary.expiring > 0) && (
+      {(summary.lowStock > 0 || summary.expired > 0 || summary.expiring > 0) && (
         <div
           style={{
             padding: '12px 16px',
@@ -1049,27 +921,6 @@ export function InventoryPage() {
               <AlertTriangle size={16} color="#F59E0B" />
               Mga Alerto sa Bukid:
             </div>
-
-            {livestockMetrics.needsAttentionCount > 0 && (
-              <span
-                onClick={() => navigate('/health')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 8,
-                  background: 'rgba(239, 68, 68, 0.12)',
-                  color: '#EF4444',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                <ShieldAlert size={14} />
-                {livestockMetrics.needsAttentionCount} Kambing at Tupa ang Nangangailangan ng Atensyon
-              </span>
-            )}
 
             {summary.lowStock > 0 && (
               <span
@@ -1142,17 +993,17 @@ export function InventoryPage() {
         style={{
           display: 'flex',
           gap: 8,
-          overflowX: 'auto',
+          flexWrap: 'wrap',
+          overflow: 'visible',
           paddingBottom: 4,
           borderBottom: '1px solid var(--color-border, #E2E8F0)',
         }}
       >
         {[
-          { key: 'all', label: 'Lahat ng Mayroon sa Bukid (General Overview)', icon: <Layers size={15} /> },
+          { key: 'all', label: 'Lahat', icon: <Layers size={15} /> },
           { key: 'livestock', label: `Kambing at Tupa (${livestockMetrics.total})`, icon: <PawPrint size={15} /> },
-          { key: 'feeds', label: 'Reserbang Pakain (Feeds)', icon: <Wheat size={15} /> },
-          { key: 'health', label: 'Gamot at Kalusugan (Health Supplies)', icon: <Pill size={15} /> },
-          { key: 'equipment', label: 'Kagamitan at Kasangkapan (Equipment & Tools)', icon: <Wrench size={15} /> },
+          { key: 'health', label: 'Gamot', icon: <Pill size={15} /> },
+          { key: 'equipment', label: 'Kagamitan', icon: <Wrench size={15} /> },
         ].map((tab) => (
           <button
             key={tab.key}
@@ -1315,40 +1166,6 @@ export function InventoryPage() {
               </div>
             </div>
 
-            {/* Card D: Kalagayan sa Kalusugan */}
-            <div
-              style={{
-                padding: '14px 16px',
-                borderRadius: 12,
-                background: 'var(--color-surface-elevated, #F8FAFC)',
-                border: '1px solid var(--color-border, #E2E8F0)',
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.4px', color: 'var(--color-text-secondary, #64748B)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <HeartPulse size={14} color="#EF4444" />
-                Kalusugan (Health Condition)
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--color-text-secondary, #475569)' }}>
-                    <CheckCircle2 size={13} color="#10B981" /> Malusog (Healthy):
-                  </span>
-                  <span style={{ fontWeight: 800, color: '#10B981' }}>{livestockMetrics.healthyCount}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--color-text-secondary, #475569)' }}>
-                    <AlertTriangle size={13} color="#F59E0B" /> Bantayan (Monitor):
-                  </span>
-                  <span style={{ fontWeight: 800, color: '#F59E0B' }}>{livestockMetrics.monitorCount}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--color-text-secondary, #475569)' }}>
-                    <ShieldAlert size={13} color="#EF4444" /> Needs Attention:
-                  </span>
-                  <span style={{ fontWeight: 800, color: '#EF4444' }}>{livestockMetrics.needsAttentionCount}</span>
-                </div>
-              </div>
-            </div>
           </div>
 
           {/* Active Animals Roster Drawer */}
@@ -1382,7 +1199,6 @@ export function InventoryPage() {
                         <th>Uri / Species</th>
                         <th>Kasarian</th>
                         <th>Edad</th>
-                        <th>Kalusugan</th>
                         <th>Pagbubuntis</th>
                         <th>Aksyon</th>
                       </tr>
@@ -1399,12 +1215,6 @@ export function InventoryPage() {
                           </td>
                           <td style={{ fontSize: 12 }}>{a.sex === 'Male' ? 'Lalaki' : 'Babae'}</td>
                           <td style={{ fontSize: 12, color: 'var(--color-text-secondary, #64748B)' }}>{ageLabel(a.date_of_birth)}</td>
-                          <td>
-                            <AnimalHealthBadge
-                              status={a.health_status}
-                              size="sm"
-                            />
-                          </td>
                           <td style={{ fontSize: 12 }}>
                             {a.breeding_status === 'Pregnant' ? (
                               <span style={{ color: '#176B35', fontWeight: 700 }}>Buntis</span>
@@ -1428,7 +1238,7 @@ export function InventoryPage() {
                   </table>
                   {activeAnimals.length > 15 && (
                     <div style={{ textAlign: 'center', padding: '10px 0', fontSize: 12, color: 'var(--color-text-secondary, #64748B)' }}>
-                      Ipinapakita ang unang 15 sa {activeAnimals.length} aktibong kambing at tupa.{' '}
+                      May iba pang aktibong kambing at tupa sa talaan.{' '}
                       <button
                         type="button"
                         onClick={() => navigate('/animals')}
@@ -1446,7 +1256,7 @@ export function InventoryPage() {
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════════
-          SECTION 2: FARM STOCKS & RESOURCES (Pakain, Gamot, Kagamitan)
+          SECTION 2: FARM STOCKS & RESOURCES (Gamot, Kagamitan, Supplies)
           ══════════════════════════════════════════════════════════════════════════ */}
       {(activeTab === 'all' || activeTab !== 'livestock') && (
         <div className="card" style={{ padding: 18 }}>
@@ -1459,7 +1269,7 @@ export function InventoryPage() {
                 </h3>
               </div>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--color-text-secondary, #64748B)' }}>
-                Pakain, gamot, bakuna, kagamitan, at mga kasangkapan para sa pagpapatakbo ng bukid.
+                Gamot, bakuna, kagamitan, at iba pang kasangkapan para sa pagpapatakbo ng bukid.
               </p>
             </div>
 
@@ -1475,31 +1285,30 @@ export function InventoryPage() {
               value={fCategory}
               onChange={setFCategory}
               options={[
-                { value: 'All', label: 'Lahat ng Kategorya (All)' },
-                { value: 'Feed', label: 'Reserbang Pakain (Feed)' },
-                { value: 'Medicine', label: 'Gamot (Medicine)' },
-                { value: 'Vaccines', label: 'Bakuna (Vaccines)' },
-                { value: 'Vitamins', label: 'Bitamina (Vitamins)' },
-                { value: 'Supplements', label: 'Suplemento (Supplements)' },
-                { value: 'Supplies', label: 'Mga Gamit (Supplies)' },
-                { value: 'Equipment', label: 'Kagamitan (Equipment)' },
-                { value: 'Tools', label: 'Kasangkapan (Tools)' },
-                { value: 'Other', label: 'Iba pa (Other)' },
+                { value: 'All', label: 'Lahat ng gamit' },
+                { value: 'Medicine', label: 'Gamot' },
+                { value: 'Vaccines', label: 'Bakuna' },
+                { value: 'Vitamins', label: 'Bitamina' },
+                { value: 'Supplements', label: 'Suplemento' },
+                { value: 'Supplies', label: 'Supply' },
+                { value: 'Equipment', label: 'Kagamitan' },
+                { value: 'Tools', label: 'Kasangkapan' },
+                { value: 'Other', label: 'Iba pa' },
               ]}
-              ariaLabel="Filter Category"
+              ariaLabel="Uri ng gamit"
             />
             <FilterSelect
               value={fStatus}
               onChange={setFStatus}
               options={[
-                { value: 'All', label: 'Lahat ng Status' },
-                { value: 'OK', label: 'May Stock (In Stock)' },
-                { value: 'Low Stock', label: 'Mababang Stock' },
-                { value: 'Out of Stock', label: 'Ubos na (Out of Stock)' },
-                { value: 'Expiring Soon', label: 'Malapit Nang Mag-expire' },
-                { value: 'Expired', label: 'Expired' },
+                { value: 'All', label: 'Lahat ng kalagayan' },
+                { value: 'OK', label: 'Sapat pa' },
+                { value: 'Low Stock', label: 'Kaunti na' },
+                { value: 'Out of Stock', label: 'Ubos na' },
+                { value: 'Expiring Soon', label: 'Malapit nang mapaso' },
+                { value: 'Expired', label: 'Paso na' },
               ]}
-              ariaLabel="Filter Status"
+              ariaLabel="Kalagayan ng stock"
             />
           </FilterToolbar>
 
@@ -1508,21 +1317,22 @@ export function InventoryPage() {
             <EmptyState
               icon={<Package size={32} />}
               title="Walang natagpuang gamit o supply"
-              description="Magdagdag ng pakain, gamot, o kagamitan upang masubaybayan ang stock at paggamit."
+              description="Magdagdag ng gamot o kagamitan upang masubaybayan ang stock at paggamit."
             />
           ) : (
-            <div className="table-wrap">
+            <>
+            <div className="table-wrap inventory-table-desktop">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Item & Supplier</th>
+                    <th>Gamit</th>
                     <th>Kategorya</th>
                     <th>Kasalukuyang Stock</th>
                     <th>Nagamit Ngayong Buwan</th>
-                    <th>Min. Stock</th>
+                    <th>Minimum</th>
                     <th>Status</th>
                     <th>Tinatayang Halaga</th>
-                    <th>Expiry Date</th>
+                    <th>Petsa ng pag-expire</th>
                     <th>Mga Aksyon</th>
                   </tr>
                 </thead>
@@ -1592,7 +1402,7 @@ export function InventoryPage() {
                                 : 'gray'
                             }`}
                           >
-                            {s.label}
+                            {farmerInventoryStatus(s)}
                           </span>
                         </td>
                         <td style={{ fontSize: 12, fontWeight: 700 }}>
@@ -1651,9 +1461,9 @@ export function InventoryPage() {
                               className="btn btn-ghost btn-sm"
                               onClick={() => setConfirmDelete(i)}
                               style={{ color: '#EF4444' }}
-                              title="Burahin"
+                              title="I-archive"
                             >
-                              <Trash2 size={14} />
+                              <Archive size={14} />
                             </button>
                           </div>
                         </td>
@@ -1663,6 +1473,45 @@ export function InventoryPage() {
                 </tbody>
               </table>
             </div>
+            <div className="inventory-mobile-cards">
+              {filtered.map((i) => {
+                const status = inventoryStatus(i, warningDays);
+                const totals = itemTotals(i.id, allTx);
+                const value = Number(i.quantity) * (Number(i.cost) || 0);
+                return (
+                  <article className="inventory-mobile-card" key={i.id}>
+                    <div className="inventory-mobile-card-heading">
+                      <div><strong>{i.name}</strong><span>{i.category}{i.supplier ? ` · ${i.supplier}` : ''}</span></div>
+                      <span className={`inventory-mobile-status is-${status.color}`}>{farmerInventoryStatus(status)}</span>
+                    </div>
+                    <div className="inventory-mobile-stock">
+                      <strong>{Number(i.quantity).toFixed(Number.isInteger(Number(i.quantity)) ? 0 : 1)} {i.unit}</strong>
+                      <span>Kasalukuyang stock</span>
+                    </div>
+                    <div className="inventory-mobile-details">
+                      <span>Nagamit ngayong buwan: {totals.totalConsumed > 0 ? `${totals.totalConsumed} ${i.unit}` : 'Wala'}</span>
+                      <span>Minimum na stock: {i.minimum_stock} {i.unit}</span>
+                      <span>Petsa ng pag-expire: {formatDate(i.expiry_date)}</span>
+                      {value > 0 && <span>Tinatayang halaga: ₱{value.toLocaleString('en-PH', { maximumFractionDigits: 0 })}</span>}
+                    </div>
+                    <div className="inventory-mobile-actions">
+                      <Button variant="primary" size="sm" onClick={() => openConsume(i)} leftIcon={<TrendingDown size={14} />}>Gamitin</Button>
+                      <Button variant="secondary" size="sm" onClick={() => openStockIn(i)} leftIcon={<TrendingUp size={14} />}>Dagdag stock</Button>
+                      <details className="compact-actions-menu">
+                        <summary>Iba pa</summary>
+                        <div className="animal-actions-menu-items">
+                          <button onClick={() => openRemove(i)}><PackageX size={15} /> Itala ang tapon o bawas</button>
+                          <button onClick={() => openHistory(i)}><History size={15} /> Tingnan ang kasaysayan</button>
+                          <button onClick={() => openEdit(i)}><Pencil size={15} /> I-edit</button>
+                          <button onClick={() => setConfirmDelete(i)}><Archive size={15} /> I-archive</button>
+                        </div>
+                      </details>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            </>
           )}
         </div>
       )}
@@ -1674,7 +1523,7 @@ export function InventoryPage() {
         <div className="card" style={{ padding: 18 }}>
           <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
             <DollarSign size={16} color="#238B45" />
-            Pangkalahatang Gastos at Halaga ng Imbentaryo (Inventory Financials)
+            Gastos at halaga ng imbentaryo
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 12, marginBottom: 12 }} className="inv-main-expense">
@@ -1733,41 +1582,40 @@ export function InventoryPage() {
       {/* ── Add/Edit Modal ── */}
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} size="md">
         <ModalHeader
-          title={editing ? 'I-edit ang Gamit sa Bukid' : 'Magdagdag ng Farm Stock / Supply'}
+          title={editing ? 'I-edit ang gamit sa bukid' : 'Magdagdag ng gamit sa bukid'}
           onClose={() => setModalOpen(false)}
         />
         <ModalBody>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="modal-form-grid-2">
-              <FormField label="Pangalan ng Gamit / Item Name" required error={errors.name}>
+              <FormField label="Pangalan ng gamit" required error={errors.name}>
                 <Input
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Hal. Napier Grass, Dewormer, Feeder Trough"
+                  placeholder="Hal. pampurga, bitamina, first aid kit"
                 />
               </FormField>
 
-              <FormField label="Kategorya / Category">
+              <FormField label="Uri ng gamit">
                 <Select
                   value={form.category}
                   onChange={(e) => setForm({ ...form, category: e.target.value as InventoryCategory })}
                   options={[
-                    { value: 'Medicine', label: 'Gamot (Medicine)' },
-                    { value: 'Vaccines', label: 'Bakuna (Vaccines)' },
-                    { value: 'Vitamins', label: 'Bitamina (Vitamins)' },
-                    { value: 'Supplements', label: 'Suplemento (Supplements)' },
-                    { value: 'Feed', label: 'Reserbang Pakain (Feed)' },
-                    { value: 'Supplies', label: 'Mga Gamit (Supplies)' },
-                    { value: 'Equipment', label: 'Kagamitan (Equipment)' },
-                    { value: 'Tools', label: 'Kasangkapan (Tools)' },
-                    { value: 'Other', label: 'Iba pa (Other)' },
+                    { value: 'Medicine', label: 'Gamot' },
+                    { value: 'Vaccines', label: 'Bakuna' },
+                    { value: 'Vitamins', label: 'Bitamina' },
+                    { value: 'Supplements', label: 'Suplemento' },
+                    { value: 'Supplies', label: 'Pang-araw-araw na gamit' },
+                    { value: 'Equipment', label: 'Kagamitan' },
+                    { value: 'Tools', label: 'Kasangkapan' },
+                    { value: 'Other', label: 'Iba pa' },
                   ]}
                 />
               </FormField>
             </div>
 
             <div className="modal-form-grid-2">
-              <FormField label="Dami / Quantity" required error={errors.quantity}>
+              <FormField label="Dami" required error={errors.quantity}>
                 <Input
                   type="number"
                   step="0.01"
@@ -1777,72 +1625,77 @@ export function InventoryPage() {
                 />
               </FormField>
 
-              <FormField label="Yunit (ml, bote, piraso, kg, sako)">
+              <FormField label="Sukat o yunit">
                 <Input
                   value={form.unit}
                   onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                  placeholder="Hal. ml, bote, dose, kg"
+                  placeholder="Hal. ml, bote, dosis, kg"
                 />
               </FormField>
             </div>
 
-            <div className="modal-form-grid-2">
-              <FormField label="Minimum Safe Stock">
-                <Input
-                  type="number"
-                  step="0.01"
-                  value={form.minimum_stock}
-                  onChange={(e) => setForm({ ...form, minimum_stock: e.target.value })}
-                  placeholder="Hal. 10"
-                />
-              </FormField>
+            <details className="farmer-form-more">
+              <summary>Iba pang detalye (opsyonal)</summary>
+              <div className="farmer-form-more-content">
+                <div className="modal-form-grid-2">
+                  <FormField label="Paubos na kapag umabot sa">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={form.minimum_stock}
+                      onChange={(e) => setForm({ ...form, minimum_stock: e.target.value })}
+                      placeholder="Hal. 10"
+                    />
+                  </FormField>
 
-              <FormField label="Halaga bawat Yunit / Unit Cost (₱)">
-                <Input
-                  type="number"
-                  step="0.01"
-                  value={form.cost}
-                  onChange={(e) => setForm({ ...form, cost: e.target.value })}
-                  placeholder="Hal. 120"
-                />
-              </FormField>
-            </div>
+                  <FormField label="Presyo bawat yunit (₱)">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={form.cost}
+                      onChange={(e) => setForm({ ...form, cost: e.target.value })}
+                      placeholder="Hal. 120"
+                    />
+                  </FormField>
+                </div>
 
-            <div className="modal-form-grid-2">
-              <FormField label="Petsa ng Pagbili (Purchase Date)">
-                <Input
-                  type="date"
-                  value={form.purchase_date}
-                  onChange={(e) => setForm({ ...form, purchase_date: e.target.value })}
-                />
-              </FormField>
+                <div className="modal-form-grid-2">
+                  <FormField label="Petsa ng pagbili">
+                    <Input
+                      type="date"
+                      value={form.purchase_date}
+                      onChange={(e) => setForm({ ...form, purchase_date: e.target.value })}
+                    />
+                  </FormField>
 
-              <FormField label="Petsa ng Pag-expire (Expiry Date)">
-                <Input
-                  type="date"
-                  value={form.expiry_date}
-                  onChange={(e) => setForm({ ...form, expiry_date: e.target.value })}
-                />
-              </FormField>
-            </div>
+                  <FormField label="Petsa ng pag-expire">
+                    <Input
+                      type="date"
+                      value={form.expiry_date}
+                      onChange={(e) => setForm({ ...form, expiry_date: e.target.value })}
+                    />
+                  </FormField>
+                </div>
 
-            <FormField label="Supplier o Tindahan">
-              <Input
-                value={form.supplier}
-                onChange={(e) => setForm({ ...form, supplier: e.target.value })}
-                placeholder="Hal. Agrivet Supplies"
-              />
-            </FormField>
+                <FormField label="Pinagbilhan">
+                  <Input
+                    value={form.supplier}
+                    onChange={(e) => setForm({ ...form, supplier: e.target.value })}
+                    placeholder="Hal. tindahan ng agrikultura"
+                  />
+                </FormField>
 
-            <FormField label="Mga Tala / Notes">
-              <textarea
-                className="form-textarea"
-                value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                placeholder="Dagdag na detalye ukol sa item..."
-                style={{ minHeight: 80 }}
-              />
-            </FormField>
+                <FormField label="Tala">
+                  <textarea
+                    className="form-textarea"
+                    value={form.notes}
+                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                    placeholder="Dagdag na detalye tungkol sa gamit..."
+                    style={{ minHeight: 80 }}
+                  />
+                </FormField>
+              </div>
+            </details>
           </div>
         </ModalBody>
         <ModalFooter>
@@ -1908,13 +1761,6 @@ export function InventoryPage() {
                   />
                 </FormField>
 
-                <FormField label="Petsa ng Paggamit">
-                  <Input
-                    type="date"
-                    value={consumeDate}
-                    onChange={(e) => setConsumeDate(e.target.value)}
-                  />
-                </FormField>
               </div>
 
               <FormField label="Ginamit Para sa Partikular na Kambing o Tupa (Opsyonal)">
@@ -1937,7 +1783,7 @@ export function InventoryPage() {
                   className="form-textarea"
                   value={consumeReason}
                   onChange={(e) => setConsumeReason(e.target.value)}
-                  placeholder="Hal. Araw-araw na pakain, pagpupurga, panggagamot..."
+                  placeholder="Hal. Pagpupurga, panggagamot, o pagwawasto ng stock..."
                   style={{ minHeight: 80 }}
                 />
               </FormField>
@@ -2218,11 +2064,10 @@ export function InventoryPage() {
 
       <ConfirmDialog
         open={!!confirmDelete}
-        title="Burahin ang Record"
-        message={`Sigurado ka bang nais mong burahin ang ${confirmDelete?.name}? Hindi na ito maibabalik kapag nabura.`}
-        confirmLabel="Oo, Burahin"
+        title="I-archive ang item?"
+        message={`Itatago ang ${confirmDelete?.name} sa active inventory. Mananatili ang mga stock transaction at maaari itong ibalik mula sa Archived Records.`}
+        confirmLabel="I-archive"
         cancelLabel="Huwag Muna"
-        danger
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(null)}
       />

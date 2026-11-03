@@ -148,7 +148,7 @@ export function LandingPage() {
                 borderRadius: 8,
               }}
             >
-              Health Monitoring
+              Treatment Records (Mga Tala ng Paggamot)
             </button>
             <button
               type="button"
@@ -164,7 +164,7 @@ export function LandingPage() {
                 borderRadius: 8,
               }}
             >
-              Gamit / Inventory
+              Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
             </button>
             <button
               type="button"
@@ -354,7 +354,7 @@ export function LandingPage() {
                 borderRadius: 8,
               }}
             >
-              Health Monitoring
+              Treatment Records (Mga Tala ng Paggamot)
             </button>
             <button
               type="button"
@@ -371,7 +371,7 @@ export function LandingPage() {
                 borderRadius: 8,
               }}
             >
-              Gamit / Inventory
+              Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
             </button>
             <button
               type="button"
@@ -507,7 +507,7 @@ export function LandingPage() {
                 letterSpacing: '0.02em',
               }}
             >
-              Matalinong Pamamahala ng Bukid, Malusog na Kawan
+              Matalinong Pamamahala ng Bukid
             </span>
           </div>
 
@@ -525,7 +525,7 @@ export function LandingPage() {
           >
             Mas Maayos na Bukid.
             <br />
-            Mas Malusog na Kawan.
+            Mas Madaling Pamamahala.
           </h1>
 
           {/* Subheadline */}
@@ -725,7 +725,7 @@ export function LandingPage() {
               <HeartPulse size={24} />
             </div>
             <h3 style={{ fontSize: 17, fontWeight: 800, margin: 0, color: 'var(--text, #174B2A)' }}>
-              Health Monitoring
+              Treatment Records (Mga Tala ng Paggamot)
             </h3>
             <p style={{ fontSize: 13.5, color: 'var(--text-secondary, #50645A)', lineHeight: 1.6, margin: 0 }}>
               Subaybayan ang kalagayan ng bawat alaga gamit ang health records, observations, risk level, at mga rekomendasyon para sa susunod na hakbang.
@@ -835,7 +835,7 @@ export function LandingPage() {
               <Package size={24} />
             </div>
             <h3 style={{ fontSize: 17, fontWeight: 800, margin: 0, color: 'var(--text, #174B2A)' }}>
-              Gamit / Inventory
+              Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
             </h3>
             <p style={{ fontSize: 13.5, color: 'var(--text-secondary, #50645A)', lineHeight: 1.6, margin: 0 }}>
               Subaybayan ang pagkain, gamot, vitamins, bakuna, kagamitan, at iba pang gamit na mayroon sa bukid.
@@ -1206,7 +1206,7 @@ export function LandingPage() {
             }}
           >
             <Package size={16} />
-            Gamit at Supplies
+            Mga Pangunahing Pangangailangan
           </div>
           <h2
             style={{
@@ -1217,7 +1217,7 @@ export function LandingPage() {
               letterSpacing: '-0.02em',
             }}
           >
-            Lahat ng Gamit sa Bukid, Mas Madaling Subaybayan
+            Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
           </h2>
           <p
             style={{
@@ -1546,13 +1546,13 @@ export function LandingPage() {
           >
             {[
               { step: 1, title: 'Kambing at Tupa', desc: 'Rehistro ng bawat kambing at tupa', icon: PawPrint },
-              { step: 2, title: 'Health Monitoring', desc: 'Pagsusuri at kalagayan sa araw-araw', icon: HeartPulse },
+              { step: 2, title: 'Treatment Records (Mga Tala ng Paggamot)', desc: 'Mga gamutan at obserbasyon para sa bawat alaga', icon: HeartPulse },
               { step: 3, title: 'Breeding', desc: 'Pagpapalahi at pagbubuntis', icon: Heart },
               { step: 4, title: 'Mga Bakuna', desc: 'Proteksyon at schedule ng turok', icon: Syringe },
               { step: 5, title: 'Mga Timbang', desc: 'Pagsukat at pagsubaybay sa paglaki', icon: Scale },
-              { step: 6, title: 'Gamit / Inventory', desc: 'Suplay ng pagkain at gamot', icon: Package },
+              { step: 6, title: 'Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)', desc: 'Suplay ng pagkain, gamot, at kagamitan', icon: Package },
               { step: 7, title: 'Mga Paalala', desc: 'Awtomatikong alerto sa kailangan gawin', icon: Bell },
-              { step: 8, title: 'Mga Ulat', desc: 'Buod at pagsusuri para sa bukid', icon: FileText },
+              { step: 8, title: 'Mga Ulat', desc: 'Mga tala at pagsusuri para sa bukid', icon: FileText },
             ].map((item) => (
               <div
                 key={item.step}
@@ -1631,7 +1631,7 @@ export function LandingPage() {
             }}
           >
             <Activity size={16} />
-            Buod ng Bukid
+            Goat and Sheep Status (Katayuan ng Kambing at Tupa)
           </div>
           <h2
             style={{
@@ -1642,7 +1642,7 @@ export function LandingPage() {
               letterSpacing: '-0.02em',
             }}
           >
-            Isang Tinginan sa Kalagayan ng Bukid
+            A Clear View of Goat and Sheep Status (Isang Tinginan sa Katayuan ng Kambing at Tupa)
           </h2>
           <p
             style={{
@@ -1653,7 +1653,7 @@ export function LandingPage() {
               lineHeight: 1.6,
             }}
           >
-            Sa Buod ng Bukid, makikita agad kung ilan ang iyong kambing at tupa, kanilang kalagayan, mga kailangang aksyunan, breeding, inventory, at iba pang mahahalagang impormasyon.
+            Sa Goat and Sheep Status (Katayuan ng Kambing at Tupa), makikita agad kung ilan ang iyong mga alaga, ang kanilang kalagayan, mga kailangang aksyunan, pagpaparami, mga pangunahing pangangailangan, at iba pang mahahalagang impormasyon.
           </p>
         </div>
 
@@ -1681,7 +1681,7 @@ export function LandingPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <AlpasFarmLogo size="sm" />
               <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text, #174B2A)' }}>
-                Buod ng Bukid (Dashboard)
+                Goat and Sheep Status (Katayuan ng Kambing at Tupa)
               </span>
             </div>
             <span
@@ -1819,7 +1819,7 @@ export function LandingPage() {
                 onClick={() => navigate('/login')}
                 style={{ borderRadius: 8, fontSize: 12, padding: '6px 14px' }}
               >
-                Tingnan ang Dashboard
+                Tingnan ang Kalagayan
               </Button>
             </div>
           </div>
@@ -2469,7 +2469,7 @@ export function LandingPage() {
                   marginBottom: 10,
                 }}
               >
-                Matalinong Pamamahala ng Bukid, Malusog na Kawan
+                Matalinong Pamamahala ng Bukid
               </div>
               <p
                 style={{
@@ -2490,13 +2490,13 @@ export function LandingPage() {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                 <span onClick={() => navigate('/dashboard')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
-                  Buod ng Bukid
+                  Goat and Sheep Status (Katayuan ng Kambing at Tupa)
                 </span>
                 <span onClick={() => navigate('/animals')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
                   Kambing at Tupa
                 </span>
-                <span onClick={() => navigate('/health')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
-                  Health Monitoring
+                <span onClick={() => navigate('/treatments')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
+                  Treatment Records (Mga Tala ng Paggamot)
                 </span>
                 <span onClick={() => navigate('/breeding')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
                   Breeding
@@ -2505,7 +2505,7 @@ export function LandingPage() {
                   Mga Bakuna
                 </span>
                 <span onClick={() => navigate('/inventory')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
-                  Gamit / Inventory
+                  Goat and Sheep Essentials (Mga Pangunahing Pangangailangan ng Kambing at Tupa)
                 </span>
                 <span onClick={() => navigate('/reports')} style={{ fontSize: 13, color: 'var(--text-secondary, #50645A)', cursor: 'pointer' }}>
                   Mga Ulat

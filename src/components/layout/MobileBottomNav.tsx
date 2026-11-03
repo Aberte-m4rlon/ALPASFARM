@@ -27,22 +27,7 @@ export function MobileBottomNav({ role, getBadge }: MobileBottomNavProps) {
     setMoreMenuOpen(false);
   }, [location.pathname]);
 
-  const [isCameraActive, setIsCameraActive] = useState(() =>
-    typeof document !== 'undefined' && document.body.classList.contains('camera-scanner-active')
-  );
-
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      setIsCameraActive(document.body.classList.contains('camera-scanner-active'));
-    });
-    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
-
-  // Give the unified camera preview the full mobile viewport height.
-  if (location.pathname === '/camera-screening' || location.pathname === '/livestock-monitoring' || isCameraActive) {
-    return null;
-  }
+  const isCameraRoute = location.pathname === '/livestock-monitoring';
 
   // Determine active states for the 4 standard slots
   const isDashboardActive = location.pathname === '/dashboard' || location.pathname === '/' || location.pathname === '/super-admin' || location.pathname === '/admin';
@@ -67,10 +52,10 @@ export function MobileBottomNav({ role, getBadge }: MobileBottomNavProps) {
   return (
     <>
       <nav className="mobile-bottom-nav" aria-label="Mobile Bottom Navigation">
-        {/* 1. Dashboard */}
+        {/* 1. Kalagayan */}
         <MobileNavItem
           to="/dashboard"
-          label="Buod"
+          label="Kalagayan"
           icon={<LayoutDashboard size={20} strokeWidth={2.2} />}
           isActive={isDashboardActive && !quickAddOpen && !moreMenuOpen}
         />
@@ -113,7 +98,7 @@ export function MobileBottomNav({ role, getBadge }: MobileBottomNavProps) {
         <MobileNavItem
           label="Iba Pa"
           icon={<MoreHorizontal size={22} strokeWidth={2.4} />}
-          isActive={moreMenuOpen}
+          isActive={moreMenuOpen || isCameraRoute}
           onClick={handleToggleMoreMenu}
           ariaLabel="Open more farm features menu"
         />

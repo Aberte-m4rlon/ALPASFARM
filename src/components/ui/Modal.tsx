@@ -221,8 +221,8 @@ export function ModalHeader({
               width: 36,
               height: 36,
               borderRadius: 'var(--radius-sm, 10px)',
-              background: '#E8F5E9',
-              color: '#2E7D32',
+              background: 'var(--alpafarm-primary-soft)',
+              color: 'var(--alpafarm-primary-strong)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -264,7 +264,7 @@ export function ModalHeader({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close dialog"
+          aria-label="Isara"
           style={{
             minWidth: 36,
             minHeight: 36,

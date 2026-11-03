@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getSupabaseServer } from '../_lib/supabaseServer';
 import { applyApiCors } from '../_lib/cors';
+import { authenticateSupabaseRequest } from '../_lib/supabaseAuth';
+import { checkRateLimit } from '../_lib/rateLimit';
 import {
   dispatchSms,
   dispatchEmail,
@@ -46,13 +47,76 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.status(405).json({ error: 'Method not allowed. Use POST.' });
     return;
   }
+  const bodySize = Buffer.byteLength(
+    typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}),
+    'utf8',
+  );
+  if (bodySize > 64 * 1024) {
+    res.status(413).json({ error: 'Notification request is too large.' });
+    return;
+  }
+
+  const auth = await authenticateSupabaseRequest(req.headers.authorization);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const rate = checkRateLimit(`notification-dispatch:${auth.user.id}`, 20, 60_000);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    res.status(429).json({ error: 'Notification dispatch limit reached. Please try again later.' });
+    return;
+  }
 
   const body = req.body as DispatchRequestBody;
-  if (!body || !body.userId || !body.title || (!body.message && !body.description)) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+    || !body.userId || !body.title || (!body.message && !body.description)) {
     res.status(400).json({
       error: 'Missing required parameters (userId, title, message are required).',
     });
     return;
+  }
+  if (body.userId !== auth.user.id) {
+    res.status(403).json({ error: 'You may only dispatch notifications for your own account.' });
+    return;
+  }
+  if (typeof body.title !== 'string' || body.title.trim().length > 160
+    || typeof (body.message || body.description) !== 'string'
+    || (body.message || body.description || '').trim().length === 0
+    || (body.message || body.description || '').trim().length > 4000
+    || (body.type !== undefined && (typeof body.type !== 'string' || body.type.length > 40))
+    || (body.priority !== undefined && (typeof body.priority !== 'string' || body.priority.length > 20))
+    || (body.animalId !== undefined && (typeof body.animalId !== 'string' || body.animalId.length > 80))
+    || (body.relatedType !== undefined && (typeof body.relatedType !== 'string' || body.relatedType.length > 80))
+    || (body.relatedId !== undefined && (typeof body.relatedId !== 'string' || body.relatedId.length > 160))
+    || (body.eventKey !== undefined && (typeof body.eventKey !== 'string' || body.eventKey.length > 200))
+    || ([body.link, body.actionUrl].some((value) => value !== undefined && value !== null
+      && (typeof value !== 'string' || value.length > 500 || !value.startsWith('/') || value.startsWith('//'))))
+    || (body.severity !== undefined && !['critical', 'warning', 'normal', 'info'].includes(body.severity))
+    || (body.channels !== undefined && (!body.channels || typeof body.channels !== 'object'
+      || Array.isArray(body.channels)
+      || Object.values(body.channels).some((value) => typeof value !== 'boolean')))
+    || (body.recipientEmail !== undefined
+      && (typeof body.recipientEmail !== 'string' || body.recipientEmail.length > 320))
+    || (body.recipientPhone !== undefined
+      && (typeof body.recipientPhone !== 'string' || body.recipientPhone.length > 40))) {
+    res.status(400).json({ error: 'Notification fields are invalid or exceed supported limits.' });
+    return;
+  }
+
+  const email = auth.user.email_confirmed_at ? auth.user.email?.trim() || '' : '';
+  const phone = auth.user.phone_confirmed_at ? auth.user.phone?.trim() || '' : '';
+  if (body.recipientEmail && body.recipientEmail.trim().toLowerCase() !== email.toLowerCase()) {
+    res.status(403).json({ error: 'Notifications may only be sent to the verified account email.' });
+    return;
+  }
+  if (body.recipientPhone) {
+    const requestedPhone = normalizePhoneNumber(body.recipientPhone);
+    const verifiedPhone = normalizePhoneNumber(phone);
+    if (!phone || !requestedPhone.valid || !verifiedPhone.valid || requestedPhone.e164 !== verifiedPhone.e164) {
+      res.status(403).json({ error: 'Notifications may only be sent to the verified account phone number.' });
+      return;
+    }
   }
 
   const {
@@ -79,7 +143,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ? 'warning'
       : 'normal');
 
-  const supabase = getSupabaseServer();
+  const supabase = auth.client;
   const deliveries: Array<{
     channel: string;
     recipient: string;
@@ -115,38 +179,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // ── 2. Determine User Contact Information ─────────────────────────────────
-  let phone = recipientPhone || '';
-  let email = recipientEmail || '';
-
-  if (supabase && (!phone || !email)) {
-    try {
-      // Look in auth.users or profiles
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profile) {
-        if (!phone && profile.phone) phone = profile.phone;
-        if (!email && profile.email) email = profile.email;
-      }
-
-      // If phone still missing, check user metadata via auth admin
-      if (!phone || !email) {
-        const { data: userData } = await supabase.auth.admin.getUserById(userId);
-        if (userData?.user) {
-          if (!email && userData.user.email) email = userData.user.email;
-          if (!phone && userData.user.user_metadata?.phone) {
-            phone = userData.user.user_metadata.phone;
-          }
-        }
-      }
-    } catch (lookupErr) {
-      console.warn('[dispatch] Contact lookup error:', lookupErr);
-    }
-  }
-
   // ── 3. Determine User Notification Preferences ────────────────────────────
   // Default preferences
   const categoryKey = type.toLowerCase();

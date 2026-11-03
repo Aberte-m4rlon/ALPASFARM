@@ -143,7 +143,7 @@ export function AIChat({
   streaming,
   streamingText,
   quickPrompts = [
-    'Buod ng Bukid',
+    'Goat and Sheep Status (Katayuan ng Kambing at Tupa)',
     'Mga alagang kailangan ng atensyon',
     'Lampas na sa schedule na bakuna',
     'Mga buntis na inahin',
@@ -570,7 +570,7 @@ export function AIChat({
                 Paano kita matutulungan sa iyong bukid ngayon?
               </h4>
               <p style={{ margin: '0 0 14px 0', fontSize: '12.5px', color: 'var(--color-text-muted, #667085)', lineHeight: 1.4 }}>
-                Magtanong tungkol sa kalusugan ng kambing o tupa, pakain, bakuna, o mag-attach ng litrato para sa visual AI screening.
+                Magtanong tungkol sa aktuwal na tala ng alaga, galaw sa camera, gamot, bakuna, breeding, imbentaryo, o benta.
               </p>
 
               {/* Quick Prompts Chips */}

@@ -4,7 +4,6 @@
  */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFarmData } from '../lib/useFarmData';
-import { useAllScreenings } from '../lib/useCameraScreenings';
 import { useGateMonitoringSummary } from '../lib/useGateMonitoringSummary';
 import {
   type MyAIConversation, type MyAIMessage, type AIStatus,
@@ -22,7 +21,6 @@ function getStatusDot(s: AIStatus) {
 
 export function FloatingAICloud() {
   const farmData = useFarmData();
-  const { screenings: cameraScreenings } = useAllScreenings();
   const gateMonitoring = useGateMonitoringSummary();
 
   // Panel State
@@ -41,7 +39,7 @@ export function FloatingAICloud() {
 
   const abortRef = useRef<AbortController | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const handleSendRef = useRef<(text: string, image?: string) => Promise<void>>(async () => undefined);
+  const handleSendRef = useRef<(text: string, image?: string, profileContext?: string) => Promise<void>>(async () => undefined);
 
   // Status Polling
   const checkStatus = useCallback(async () => {
@@ -60,11 +58,11 @@ export function FloatingAICloud() {
   useEffect(() => {
     const handleOpen = () => setOpen(true);
     const handleConsult = (e: Event) => {
-      const customEvent = e as CustomEvent<{ prompt?: string; image?: string }>;
+      const customEvent = e as CustomEvent<{ prompt?: string; image?: string; profileContext?: string }>;
       setOpen(true);
       if (customEvent.detail?.prompt || customEvent.detail?.image) {
         setTimeout(() => {
-          void handleSendRef.current(customEvent.detail.prompt || '', customEvent.detail.image);
+          void handleSendRef.current(customEvent.detail.prompt || '', customEvent.detail.image, customEvent.detail.profileContext);
         }, 300);
       }
     };
@@ -112,7 +110,7 @@ export function FloatingAICloud() {
   const isOffline = aiStatus === 'offline' || aiStatus === 'no_model' || aiStatus === 'unavailable';
 
   // Send Message
-  const handleSend = async (text: string, image?: string) => {
+  const handleSend = async (text: string, image?: string, profileContext?: string) => {
     const msg = text.trim();
     if ((!msg && !image) || streaming || isOffline) return;
 
@@ -147,10 +145,9 @@ export function FloatingAICloud() {
       )
     );
 
-    const ctx = !farmData.loading
+    const farmContext = !farmData.loading
       ? buildFarmContext({
           ...farmData,
-          cameraScreenings,
           gateMonitoring: {
             session: gateMonitoring.session,
             summary: gateMonitoring.summary,
@@ -164,6 +161,9 @@ export function FloatingAICloud() {
           },
         }, msg || 'Image Analysis')
       : '';
+    const ctx = [farmContext, profileContext ? `[CURRENT ANIMAL PROFILE RECORDS]\n${profileContext}` : '']
+      .filter(Boolean)
+      .join('\n\n');
 
     const sys = ctx
       ? `You are the AI Farm Assistant for AlpasFarm, a goat and sheep farm management system in the Philippines.\nIMPORTANT:\n- Use a Filipino-friendly Tagalog + English (Taglish) language style that is natural, warm, and easy for Filipino farmers, farm staff, and technicians to understand.\n- Avoid overly deep or archaic Tagalog words; use common English technical terms (e.g., 'Health Status', 'Breeding', 'Vaccine', 'Inventory', 'Overdue', 'Weight').\n- Use the REAL farm data below. NEVER invent records or sensor values.\n- Remind the user to consult a licensed veterinarian for medical or diagnostic advice.\n\nFARM DATA:\n${ctx}`

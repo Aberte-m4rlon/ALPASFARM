@@ -1,39 +1,48 @@
 /**
- * Vercel Serverless Function — AlpasFarm AI Chat
+ * AlpasFarm AI Chat API
  * POST /api/ai/chat
  *
  * Receives:  { messages: [{role, content, image?}, ...] }
  * Returns:   text/event-stream  →  data: {"token":"..."}\n\n  …  data: {"done":true}\n\n
  *
- * Environment variables (set in Vercel Dashboard — NEVER with VITE_ prefix):
+ * Environment variables (server-side only — NEVER with VITE_ prefix):
  *   GROQ_API_KEY   — required, your Groq API key
- *   GROQ_MODEL     — optional, defaults to llama-3.1-8b-instant / llama-3.2-11b-vision-preview
+ *   GROQ_MODEL     — optional text model override
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { applyApiCors } from '../_lib/cors';
+import { authenticateSupabaseRequest } from '../_lib/supabaseAuth';
+import { checkRateLimit } from '../_lib/rateLimit';
 import * as https from 'https';
 
 const GROQ_HOST = 'api.groq.com';
 const GROQ_CHAT_PATH = '/openai/v1/chat/completions';
 const GROQ_MODELS_PATH = '/openai/v1/models';
 
-const DEFAULT_VISION_MODELS = [
-  'llama-3.2-11b-vision-preview',
-  'llama-3.2-90b-vision-preview',
-];
+function uniqueModels(models: Array<string | undefined>): string[] {
+  return [...new Set(models.map((model) => model?.trim()).filter((model): model is string => !!model))];
+}
 
-const DEFAULT_TEXT_MODELS = [
+const DEFAULT_VISION_MODELS = uniqueModels([
+  process.env.GROQ_VISION_MODEL,
+  'qwen/qwen3.8-27b',
+]);
+
+const DEFAULT_TEXT_MODELS = uniqueModels([
   process.env.GROQ_MODEL,
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
   'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
   'openai/gpt-oss-20b',
-  'qwen/qwen3.6-27b',
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
-  'groq/compound',
-].filter(Boolean) as string[];
+]);
+
+function supportsVision(modelId: string): boolean {
+  return modelId === 'qwen/qwen3.8-27b' || /vision/i.test(modelId);
+}
+
+function maxOutputTokens(): number {
+  return 2048;
+}
 
 interface Message {
   role: string;
@@ -65,7 +74,7 @@ function httpsPost(
       },
     );
     req.on('error', reject);
-    req.setTimeout(28_000, () => { req.destroy(); reject(new Error('Groq request timed out after 28s')); });
+    req.setTimeout(240_000, () => { req.destroy(); reject(new Error('Groq request timed out after 240s')); });
     req.write(body);
     req.end();
   });
@@ -108,15 +117,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const rid = Math.random().toString(36).slice(2, 8);
   console.log(`[AlpasFarm AI] [${rid}] POST /api/ai/chat`);
 
+  const auth = await authenticateSupabaseRequest(req.headers.authorization);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error, code: auth.status === 401 ? 'UNAUTHORIZED' : 'AUTH_UNAVAILABLE' });
+    return;
+  }
+
+  const rate = checkRateLimit(`ai-chat:${auth.user.id}`, 8, 60_000);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    res.status(429).json({ error: 'AI request limit reached. Please wait before trying again.', code: 'RATE_LIMIT' });
+    return;
+  }
+
   // ── Environment variable check ────────────────────────────────────────────
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    console.error(
-      `[AlpasFarm AI] [${rid}] [ERROR] GROQ_API_KEY is not set. ` +
-      'Go to Vercel Dashboard → Project → Settings → Environment Variables and add GROQ_API_KEY.',
-    );
+    console.error(`[AlpasFarm AI] [${rid}] [ERROR] GROQ_API_KEY is not set in the server environment.`);
     res.status(503).json({
-      error: 'AI service is not configured for production. GROQ_API_KEY is missing from Vercel environment variables.',
+      error: 'AI assistant is unavailable because the AI provider is not configured. Ask your administrator to add GROQ_API_KEY in the hosting environment.',
       code: 'NO_API_KEY',
     });
     return;
@@ -131,36 +150,65 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.status(400).json({ error: 'Request body must be an object.', code: 'INVALID_BODY' });
+    return;
+  }
+  if (Buffer.byteLength(JSON.stringify(body), 'utf8') > 3 * 1024 * 1024) {
+    res.status(413).json({ error: 'AI request is too large. Reduce the image size or message history.', code: 'BODY_TOO_LARGE' });
+    return;
+  }
+
   const rawMessages = body.messages ?? [];
-  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
-    res.status(400).json({ error: 'Request body must include a non-empty messages array.', code: 'MISSING_MESSAGES' });
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0 || rawMessages.length > 12) {
+    res.status(400).json({ error: 'Request body must include 1 to 12 messages.', code: 'MISSING_MESSAGES' });
     return;
   }
 
   // Clean and sanitize messages
   const cleanMessages = rawMessages
-    .filter((m) => m && ((typeof m.content === 'string' && m.content.trim().length > 0) || m.image || Array.isArray(m.content)))
+    .filter((m) => m && ['user', 'assistant', 'system'].includes(m.role)
+      && ((typeof m.content === 'string' && m.content.trim().length > 0) || m.image || Array.isArray(m.content)))
     .filter((m) => !(typeof m.content === 'string' && m.content.trim().startsWith('[WARN]')))
     .map((m) => {
-      const role = m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user';
+      const role = m.role as 'user' | 'assistant' | 'system';
       let contentStr = '';
       if (typeof m.content === 'string') {
         contentStr = m.content.trim();
       } else if (Array.isArray(m.content)) {
-        const textItem = m.content.find((c: any) => c.type === 'text');
-        contentStr = textItem?.text || '';
+        const textItem = m.content.find((c: any) => c?.type === 'text' && typeof c.text === 'string');
+        contentStr = textItem?.text?.trim() || '';
       }
       return {
         role,
         content: contentStr,
         image: typeof m.image === 'string' && m.image.length > 20 ? m.image : undefined,
       };
-    })
-    .slice(-16);
+    });
 
-  if (cleanMessages.length === 0) {
+  const totalTextLength = cleanMessages.reduce((total, message) => total + message.content.length, 0);
+  if (cleanMessages.length === 0
+    || cleanMessages.some((message) => message.content.length > 16_000)
+    || totalTextLength > 32_000) {
     res.status(400).json({ error: 'No valid user messages found in request.', code: 'INVALID_MESSAGES' });
     return;
+  }
+
+  const imageMessages = cleanMessages.filter((message) => message.image);
+  if (imageMessages.length > 1 || imageMessages.some((message) => message.role !== 'user')) {
+    res.status(400).json({ error: 'Attach at most one image to a user message.', code: 'INVALID_IMAGE' });
+    return;
+  }
+  for (const { image } of imageMessages) {
+    if (!image || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) {
+      res.status(400).json({ error: 'The attached image must be a JPEG, PNG, or WebP data URL.', code: 'INVALID_IMAGE' });
+      return;
+    }
+    const base64 = image.slice(image.indexOf(',') + 1);
+    if (Buffer.from(base64, 'base64').byteLength > 1_500_000) {
+      res.status(413).json({ error: 'The attached image is too large.', code: 'IMAGE_TOO_LARGE' });
+      return;
+    }
   }
 
   const hasImage = cleanMessages.some((m) => !!m.image);
@@ -214,7 +262,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       messages: formattedMsgs,
       stream: false,
       temperature: 0.7,
-      max_tokens: 1024,
+      max_completion_tokens: maxOutputTokens(),
     });
     return httpsPost(
       GROQ_HOST,
@@ -237,8 +285,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     }
   }
 
-  for (const tModel of DEFAULT_TEXT_MODELS) {
-    candidateQueue.push({ name: tModel, isVision: false });
+  if (!hasImage) {
+    for (const tModel of DEFAULT_TEXT_MODELS) {
+      candidateQueue.push({ name: tModel, isVision: false });
+    }
   }
 
   let selectedModel = candidateQueue[0]?.name || 'llama-3.1-8b-instant';
@@ -259,7 +309,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       if (groqStatus === 401) {
         console.error(`[AlpasFarm AI] [${rid}] [ERROR] Groq rejected the API key (401).`);
         res.status(502).json({
-          error: 'The AI API key is invalid. Verify GROQ_API_KEY in Vercel environment variables.',
+          error: 'AI service configuration is invalid.',
           code: 'INVALID_KEY',
         });
         return;
@@ -286,13 +336,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         const parsedModels = JSON.parse(modelsResp.text);
         const activeChatModels: string[] = (parsedModels?.data ?? [])
           .map((m: any) => m.id)
-          .filter((id: string) => !id.includes('whisper') && !id.includes('guard') && !id.includes('tts') && !id.includes('embed'));
+          .filter((id: string) => !id.includes('whisper') && !id.includes('guard') && !id.includes('tts') && !id.includes('embed'))
+          .filter((id: string) => !hasImage || supportsVision(id));
 
-        console.log(`[AlpasFarm AI] [${rid}] Discovered active models:`, activeChatModels.slice(0, 5));
+        console.log(`[AlpasFarm AI] [${rid}] Discovered active compatible models:`, activeChatModels.slice(0, 5));
 
         for (const activeModel of activeChatModels) {
           selectedModel = activeModel;
-          const isVision = activeModel.includes('vision');
+          const isVision = hasImage && supportsVision(activeModel);
           ({ status: groqStatus, text: groqText } = await executeGroqChat(activeModel, isVision));
           if (groqStatus === 200) {
             console.log(`[AlpasFarm AI] [${rid}] [OK] Dynamic model ${activeModel} succeeded!`);

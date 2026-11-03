@@ -1,5 +1,5 @@
 // ─── Farm Defaults: Presets for all dropdown/autocomplete fields ──────────────
-// Covers goat & sheep breeds, vaccines, feed types, inventory items,
+// Covers goat & sheep breeds, vaccines, inventory items,
 // units, suppliers, veterinarians, and color markings.
 
 // ── Animal Breeds ─────────────────────────────────────────────────────────────
@@ -48,86 +48,7 @@ export const GOAT_SHEEP_VACCINES = [
   'Hemorrhagic Septicemia (HS) Vaccine',
   'Anthrax Spore Vaccine',
   'Black Quarter (BQ) Vaccine',
-  // Deworming (often tracked alongside vaccines)
-  'Albendazole (Dewormer)',
-  'Ivermectin (Dewormer)',
-  'Fenbendazole (Dewormer)',
-  'Levamisole (Dewormer)',
 ];
-
-// ── Feed Types ────────────────────────────────────────────────────────────────
-
-export const FEED_TYPES = [
-  // Roughages
-  'Napier Grass (Penisetum purpureum)',
-  'Guinea Grass',
-  'Bermuda Grass',
-  'Para Grass',
-  'Rhodes Grass',
-  'Stylosanthes (Stylo)',
-  'Leucaena (Ipil-ipil) Leaves',
-  'Mulberry Leaves',
-  'Sweet Potato Vines',
-  'Kangkong (Water Spinach)',
-  'Dried Rice Straw',
-  'Corn Stover',
-  'Sugarcane Tops',
-  'Banana Trunk / Leaves',
-  // Concentrates
-  'Commercial Goat Pellets',
-  'Commercial Sheep Pellets',
-  'Rice Bran',
-  'Copra Meal',
-  'Corn Grits / Ground Corn',
-  'Soybean Meal',
-  'Wheat Bran',
-  'Cassava Meal',
-  'Molasses',
-  'Fish Meal',
-  // Mixed
-  'Total Mixed Ration (TMR)',
-  'Hay (Mixed)',
-  'Silage (Corn)',
-  'Silage (Napier)',
-  'Mineral Block / Salt Lick',
-];
-
-// ── Inventory Item Names ──────────────────────────────────────────────────────
-
-export const INVENTORY_NAMES: Record<string, string[]> = {
-  Feed: [
-    'Napier Grass', 'Guinea Grass', 'Rice Bran', 'Corn Grits', 'Soybean Meal',
-    'Commercial Goat Pellets', 'Commercial Sheep Pellets', 'Molasses',
-    'Wheat Bran', 'Copra Meal', 'Mineral Block', 'Salt Lick', 'Hay',
-  ],
-  Medicine: [
-    'Albendazole (Dewormer)', 'Ivermectin (Dewormer)', 'Fenbendazole',
-    'Oxytetracycline (Antibiotic)', 'Penicillin', 'Amoxicillin',
-    'Vitamin B-Complex', 'Vitamin AD3E', 'Iron Supplement',
-    'Calcium Borogluconate', 'Electrolyte Solution', 'Antidiarrheal',
-    'Anti-bloat Solution', 'Wound Spray / Antiseptic', 'Iodine Solution',
-    'Hydrogen Peroxide', 'Activated Charcoal',
-  ],
-  Vaccines: [
-    'PPR Vaccine', 'FMD Vaccine', 'CD&T Vaccine', 'Brucellosis Vaccine (Rev-1)',
-    'Hemorrhagic Septicemia Vaccine', 'Tetanus Toxoid', 'Rabies Vaccine',
-    'Black Quarter Vaccine', 'Anthrax Spore Vaccine', 'Orf Vaccine',
-  ],
-  Supplies: [
-    'Syringe (1 mL)', 'Syringe (5 mL)', 'Syringe (10 mL)', 'Syringe (20 mL)',
-    'Needle (18G)', 'Needle (20G)', 'Needle (22G)',
-    'Ear Tags', 'Ear Tag Applicator', 'Marking Paint / Spray',
-    'Halter', 'Rope', 'Hoof Trimming Tools', 'Weighing Scale',
-    'Thermometer', 'Stethoscope', 'Gloves (Disposable)', 'Gloves (Latex)',
-    'Milk Pail', 'Dipping Tank', 'Feed Trough', 'Water Trough',
-  ],
-  Equipment: [
-    'Weighing Scale', 'QR Code Scanner', 'Feedlot Pen', 'Milking Machine',
-    'Water Pump', 'Solar Panel', 'Generator', 'CCTV Camera',
-    'Grooming Kit', 'Shearing Machine',
-  ],
-  Other: ['Disinfectant', 'Lime (Calcium Oxide)', 'Sawdust', 'Bedding Material'],
-};
 
 // ── Units ─────────────────────────────────────────────────────────────────────
 

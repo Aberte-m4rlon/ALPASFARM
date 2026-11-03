@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { AlertCircle, ArrowLeft, Camera, QrCode, UploadCloud } from 'lucide-react';
 import type { Animal } from '../../../types';
+import { isAnimalActive } from '../../../lib/animalLifecycle';
 
 interface AnimalQrScanStageProps {
   animals: Animal[];
@@ -80,10 +81,7 @@ export function AnimalQrScanStage({
               (item) =>
                 item.id === payload.animalId &&
                 item.user_id === currentUserId &&
-                !item.archived &&
-                !item.is_sold &&
-                item.status !== 'Sold' &&
-                (!item.status || item.status === 'Active') &&
+                isAnimalActive(item) &&
                 (item.species === 'Goat' || item.species === 'Sheep'),
             );
 

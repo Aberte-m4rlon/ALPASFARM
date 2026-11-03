@@ -46,63 +46,63 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       switch (variant) {
         case 'primary':
           return {
-            background: '#238B45',
+            background: 'var(--alpafarm-primary-button)',
             color: '#FFFFFF',
             border: 'none',
-            boxShadow: '0 4px 14px rgba(35, 139, 69, 0.25)',
+            boxShadow: '0 3px 8px rgba(45, 91, 64, 0.16)',
           };
         case 'secondary':
           return {
-            background: 'transparent',
-            color: '#176B35',
-            border: '1px solid #238B45',
+            background: 'var(--alpafarm-surface)',
+            color: 'var(--alpafarm-primary-strong)',
+            border: '1px solid var(--alpafarm-border-strong)',
           };
         case 'outline':
           return {
             background: 'transparent',
-            color: '#176B35',
-            border: '1.5px solid #238B45',
+            color: 'var(--alpafarm-primary-strong)',
+            border: '1px solid var(--alpafarm-border-strong)',
           };
         case 'ghost':
           return {
-            background: '#EAF6ED',
-            color: '#176B35',
+            background: 'var(--alpafarm-primary-soft)',
+            color: 'var(--alpafarm-primary-strong)',
             border: 'none',
           };
         case 'danger':
           return {
-            background: 'var(--color-danger, #EF4444)',
+            background: 'var(--alpafarm-danger-button)',
             color: '#FFFFFF',
             border: 'none',
-            boxShadow: '0 4px 14px rgba(239, 68, 68, 0.30)',
+            boxShadow: 'none',
           };
         case 'success':
           return {
-            background: '#238B45',
+            background: 'var(--alpafarm-success-button)',
             color: '#FFFFFF',
             border: 'none',
-            boxShadow: '0 4px 14px rgba(35, 139, 69, 0.25)',
+            boxShadow: 'none',
           };
         case 'warning':
           return {
-            background: 'var(--color-warning, #F59E0B)',
+            background: 'var(--alpafarm-warning-button)',
             color: '#FFFFFF',
             border: 'none',
-            boxShadow: '0 4px 14px rgba(245, 158, 11, 0.30)',
+            boxShadow: 'none',
           };
         case 'icon':
           return {
-            background: 'var(--color-surface, #FFFFFF)',
-            color: '#176B35',
-            border: '1px solid rgba(35, 139, 69, 0.15)',
+            background: 'var(--alpafarm-surface)',
+            color: 'var(--alpafarm-primary-strong)',
+            border: '1px solid var(--alpafarm-border)',
           };
         case 'floating':
           return {
-            background: '#238B45',
+            background: 'var(--alpafarm-primary-button)',
             color: '#FFFFFF',
             border: 'none',
             borderRadius: '50%',
-            boxShadow: '0 8px 24px rgba(35, 139, 69, 0.35)',
+            boxShadow: 'var(--shadow-floating)',
             padding: 0,
           };
         default:

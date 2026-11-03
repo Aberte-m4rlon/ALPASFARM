@@ -8,6 +8,8 @@ import type {
 } from '../types';
 import type { DailyAlert } from './recommendations';
 
+const MAX_DAILY_ALERT_NOTIFICATION_SYNC = 100;
+
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   health_in_app: true,
   health_sms: true,
@@ -293,10 +295,21 @@ export const notificationService = {
   async dispatchNotification(
     payload: DispatchNotificationPayload
   ): Promise<{ success: boolean; notification?: Notification; deliveries?: NotificationDelivery[] }> {
+    let response: Response;
     try {
-      const response = await fetch('/api/notifications/dispatch', {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      if (!session?.access_token) {
+        console.warn('[notificationService.dispatchNotification] No Supabase session is available.');
+        return { success: false };
+      }
+
+      response = await fetch('/api/notifications/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`,
+        },
         body: JSON.stringify({
           userId: payload.userId,
           type: payload.type,
@@ -324,11 +337,13 @@ export const notificationService = {
           deliveries: data.deliveries,
         };
       }
+      console.warn('[notificationService.dispatchNotification] Backend rejected dispatch:', response.status);
+      return { success: false };
     } catch (err) {
       console.warn('[notificationService.dispatchNotification] Backend dispatch network warning:', err);
     }
 
-    // Direct client fallback to ensure In-App notification is never lost if serverless endpoint is offline
+    // Keep an in-app notification available during network outages; RLS still enforces ownership.
     try {
       const fallbackPayload = {
         user_id: payload.userId,
@@ -346,15 +361,23 @@ export const notificationService = {
         is_read: false,
       };
 
-      const { data: created } = await supabase
+      const { data: created, error } = await supabase
         .from('notifications')
         .insert(fallbackPayload)
         .select('*')
         .maybeSingle();
 
+      if (error) {
+        console.warn('[notificationService.dispatchNotification] Fallback insert failed:', error.message);
+        return { success: false };
+      }
+      if (!created) {
+        console.warn('[notificationService.dispatchNotification] Fallback insert returned no notification.');
+        return { success: false };
+      }
       return {
         success: true,
-        notification: created ? normalizeNotification(created) : undefined,
+        notification: normalizeNotification(created),
       };
     } catch (fallbackErr) {
       console.warn('[notificationService.dispatchNotification] Fallback insert error:', fallbackErr);
@@ -409,29 +432,60 @@ export const notificationService = {
     const existingTitles = new Set(
       existingNotifications.map((n) => `${n.type}-${n.title}`)
     );
-
-    const newlyCreated: Notification[] = [];
-
-    for (const alert of alerts) {
-      const key = `${alert.type}-${alert.title}`;
-      if (!existingTitles.has(key)) {
-        const eventKey = `alert_${alert.id}_${todayStr}`;
-        const res = await this.dispatchNotification({
-          userId,
-          type: alert.type,
-          title: alert.title,
-          message: alert.description,
-          description: alert.description,
-          priority: alert.priority,
-          link: alert.link,
-          eventKey,
-        });
-
-        if (res.notification) {
-          newlyCreated.push(res.notification);
-          existingTitles.add(key);
-        }
+    const syncableAlerts = alerts.slice(0, MAX_DAILY_ALERT_NOTIFICATION_SYNC);
+    const alertKeys = syncableAlerts.map((alert) => `alert_${alert.id}_${todayStr}`);
+    const existingKeys = new Set<string>();
+    for (let offset = 0; offset < alertKeys.length; offset += 100) {
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('event_key')
+        .eq('user_id', userId)
+        .in('event_key', alertKeys.slice(offset, offset + 100));
+      if (error) {
+        console.warn('notificationService.syncDailyAlerts could not check existing daily alert keys:', error.message);
+        return existingNotifications;
       }
+      for (const row of data ?? []) {
+        if (typeof row.event_key === 'string') existingKeys.add(row.event_key);
+      }
+    }
+
+    const rows = syncableAlerts.flatMap((alert) => {
+      const titleKey = `${alert.type}-${alert.title}`;
+      const eventKey = `alert_${alert.id}_${todayStr}`;
+      if (existingTitles.has(titleKey) || existingKeys.has(eventKey)) return [];
+      existingTitles.add(titleKey);
+      existingKeys.add(eventKey);
+      const severity = alert.priority === 'Critical' ? 'critical'
+        : alert.priority === 'Warning' ? 'warning'
+          : alert.priority === 'Success' ? 'info' : 'normal';
+      return [{
+        user_id: userId,
+        type: alert.type,
+        title: alert.title,
+        description: alert.description,
+        message: alert.description,
+        priority: alert.priority,
+        severity,
+        link: alert.link,
+        event_key: eventKey,
+        read: false,
+        is_read: false,
+      }];
+    });
+
+    if (!rows.length) return existingNotifications;
+    const newlyCreated: Notification[] = [];
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      const { data, error } = await supabase
+        .from('notifications')
+        .insert(rows.slice(offset, offset + 100))
+        .select('*');
+      if (error) {
+        console.warn('notificationService.syncDailyAlerts could not batch daily alerts:', error.message);
+        break;
+      }
+      newlyCreated.push(...(data ?? []).map(normalizeNotification));
     }
 
     return [...newlyCreated, ...existingNotifications];
@@ -500,9 +554,17 @@ export const notificationService = {
     recipient?: string
   ): Promise<{ success: boolean; provider?: string; message?: string; error?: string }> {
     try {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      if (!session?.access_token) {
+        return { success: false, error: 'Mag-login sa Supabase bago subukan ang notification channel.' };
+      }
       const res = await fetch('/api/notifications/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`,
+        },
         body: JSON.stringify({ userId, channel, recipient }),
       });
       const data = await res.json();

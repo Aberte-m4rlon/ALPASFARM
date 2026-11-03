@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
-const DEFAULT_ORIGINS = ['https://alpasfarm.vercel.app'];
+const DEFAULT_ORIGINS = ['https://alpasfarm.site', 'https://www.alpasfarm.site'];
 
 export function applyApiCors(req: VercelRequest, res: VercelResponse): void {
   const configured = process.env.ALLOWED_FRONTEND_ORIGINS;

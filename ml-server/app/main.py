@@ -5,11 +5,8 @@
 
 import os
 import sys
-import time
 import logging
 import threading
-from io import BytesIO
-from PIL import Image
 
 # Apply monkey-patch ONLY on Python 3.14+
 if sys.version_info >= (3, 14):
@@ -24,11 +21,9 @@ if sys.version_info >= (3, 14):
                 return _orig_eval_type(t, globalns, localns)
         typing._eval_type = _patched_eval_type
 
-from fastapi import FastAPI, UploadFile, File, Header, HTTPException, status
+from fastapi import FastAPI, UploadFile, File, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
-from app.model_loader import ModelLoader
-from app.inference import run_predictions
 from app.species_detector import (
     MAX_IMAGE_BYTES,
     InvalidImage,
@@ -36,10 +31,13 @@ from app.species_detector import (
     decode_image,
     detect as detect_goat_sheep,
     load_species_model,
+    load_person_guard_model,
+    inference_diagnostics as species_inference_diagnostics,
     model_status as goat_sheep_model_status,
     verify_species_api_key,
 )
-from app import config, schemas
+from app.activity_classifier import InvalidActivityClip, model_status as sheep_activity_model_status, predict_activity
+from app import config
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -47,7 +45,7 @@ logger = logging.getLogger("ml-server")
 
 app = FastAPI(
     title="AlpasFarm ML Inference Server",
-    description="Dedicated production server for livestock camera scanner computer vision.",
+    description="Private camera service for goat/sheep detection and sheep activity analysis.",
     version="1.0.0"
 )
 
@@ -61,47 +59,30 @@ app.add_middleware(
 )
 
 # Background model loading — non-blocking so Cloud Run health check passes immediately
-def _load_model_background():
+def _load_species_detector_background():
     try:
         load_species_model()
         logger.info("Strict goat/sheep detector loaded in background.")
     except SpeciesModelUnavailable as e:
         logger.info("Strict goat/sheep detector is unavailable: %s", e)
     try:
-        loader = ModelLoader()
-        loader.load_model()
-        logger.info("ML model loaded successfully in background thread.")
-    except Exception as e:
-        logger.error(f"Background model loading failed: {e}")
+        load_person_guard_model()
+        logger.info("COCO person guard loaded in background.")
+    except SpeciesModelUnavailable as e:
+        logger.error("Person guard is unavailable; animal inference will stay disabled: %s", e)
 
 @app.on_event("startup")
 async def startup_event():
     logger.info("FastAPI server starting — launching background model loader...")
-    thread = threading.Thread(target=_load_model_background, daemon=True)
+    thread = threading.Thread(target=_load_species_detector_background, daemon=True)
     thread.start()
     logger.info("ML server startup completed (model loading in background).")
 
-# API Key Validation Helper
-def verify_api_key(x_api_key: str = Header(None)):
-    if not x_api_key or x_api_key != config.API_KEY:
-        logger.warning("Unauthorized access attempt rejected.")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing X-API-Key authentication header."
-        )
-
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
-@app.get("/health", response_model=schemas.HealthResponse)
+@app.get("/health")
 async def health():
-    loader = ModelLoader()
-    engine = "yolov8" if loader.yolo_model is not None else ("mobilenet_v2" if loader.model is not None else "loading")
-    return schemas.HealthResponse(
-        status="healthy",
-        model_loaded=(loader.yolo_model is not None or loader.model is not None),
-        model_version="goat-yolov8-v2.0" if loader.yolo_model is not None else config.MODEL_VERSION,
-        detection_engine=engine
-    )
+    return {"status": "ok", "species_model": goat_sheep_model_status(), "activity_model": sheep_activity_model_status()}
 
 
 @app.get("/api/v1/detect/health")
@@ -118,8 +99,32 @@ async def species_detector_health():
         "status": "ready" if model["model_loaded"] else "model_unavailable",
         "model_loaded": model["model_loaded"],
         "weights_present": model["weights_present"],
+        "model_error": model["model_error"],
         "model_version": model["version"],
         "classes": model["classes"],
+        "model_sha256": model["model_sha256"],
+        "image_size": model["image_size"],
+        "confidence_threshold": model["confidence_threshold"],
+    }
+
+
+@app.get("/api/v1/detect/diagnostics")
+async def species_detector_diagnostics(x_api_key: str | None = Header(default=None)):
+    """Expose aggregate server inference telemetry only through the private API key."""
+    try:
+        verify_species_api_key(x_api_key)
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing API key.")
+    except SpeciesModelUnavailable:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Species detector is not configured.")
+    model = goat_sheep_model_status()
+    return {
+        "model_loaded": model["model_loaded"],
+        "model_version": model["version"],
+        "model_sha256": model["model_sha256"],
+        "image_size": model["image_size"],
+        "confidence_threshold": model["confidence_threshold"],
+        "diagnostics": species_inference_diagnostics(),
     }
 
 
@@ -153,47 +158,34 @@ async def detect_registered_species(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Species inference failed.")
 
 
-@app.post("/api/v1/predict", response_model=schemas.PredictResponse)
-async def predict(
-    image: UploadFile = File(...),
-    x_api_key: str = Header(None)
+@app.get("/api/v1/activity/health")
+async def sheep_activity_health():
+    """Report the optional sheep-only activity baseline independently of species readiness."""
+    return sheep_activity_model_status()
+
+
+@app.post("/api/v1/activity/predict")
+async def predict_sheep_activity(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
 ):
-    # Verify API key
-    verify_api_key(x_api_key)
-
-    # Validate image mime type
-    if not image.content_type.startswith("image/"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File uploaded is not a valid image."
-        )
-
-    # Read image data
+    """Estimate one of five sheep activities from a short camera frame sequence."""
     try:
-        contents = await image.read()
-        # Verify file size limit
-        file_size_mb = len(contents) / (1024 * 1024)
-        if file_size_mb > config.MAX_IMAGE_SIZE_MB:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"Image size {file_size_mb:.2f}MB exceeds limit of {config.MAX_IMAGE_SIZE_MB}MB."
-            )
-            
-        img = Image.open(BytesIO(contents))
-    except Exception as e:
-        logger.error(f"Image load failure: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Malformed or corrupt image file."
-        )
+        verify_species_api_key(x_api_key)
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing API key.")
+    except SpeciesModelUnavailable:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Activity model service is not configured.")
 
-    # Run heavy model inference
     try:
-        result = run_predictions(img)
-        return schemas.PredictResponse(**result)
-    except Exception as e:
-        logger.error(f"Inference error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Model inference failed: {str(e)}"
-        )
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Activity request must be valid JSON.")
+    try:
+        return await run_in_threadpool(predict_activity, payload)
+    except InvalidActivityClip as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sheep activity model is not configured.")
+    except RuntimeError:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Sheep activity inference failed.")

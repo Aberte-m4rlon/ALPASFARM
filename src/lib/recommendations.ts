@@ -1,9 +1,9 @@
 import { supabase } from './supabase';
 import { notificationService } from './notificationService';
+import { isAnimalActive } from './animalLifecycle';
 import type {
   Animal,
   WeightRecord,
-  HealthRecord,
   Vaccination,
   InventoryItem,
   BreedingRecord,
@@ -20,21 +20,12 @@ import {
   monthsSince,
   assessBreedingReadiness,
 } from './analytics';
-import {
-  holtExponentialSmoothing,
-  detectAnomaly,
-  trainNaiveBayesBreeding,
-  predictBreedingSuccess,
-} from './ml';
-
 const DEFAULT_SETTINGS: Settings = {
   id: '',
   user_id: '',
   farm_name: 'AlpasFarm',
   target_weight_kg: 40,
   gestation_days: 150,
-  temp_critical: 40,
-  heart_rate_high: 90,
   expiry_warning_days: 15,
   vaccine_due_days: 30,
   breeding_min_age_months: 8,
@@ -63,7 +54,7 @@ export interface SmartRecommendation {
 
 export interface DailyAlert {
   id: string;
-  type: 'Health' | 'Vaccination' | 'Breeding' | 'Weight' | 'Inventory';
+  type: 'Vaccination' | 'Breeding' | 'Weight' | 'Inventory';
   title: string;
   description: string;
   priority: Priority;
@@ -73,7 +64,6 @@ export interface DailyAlert {
 
 export function generateDailyAlerts(
   animals: Animal[],
-  healthRecords: HealthRecord[],
   weightRecords: WeightRecord[],
   vaccinations: Vaccination[],
   inventory: InventoryItem[],
@@ -81,7 +71,21 @@ export function generateDailyAlerts(
   settings: Settings = DEFAULT_SETTINGS,
 ): DailyAlert[] {
   const alerts: DailyAlert[] = [];
-  const activeAnimals = animals.filter((a) => !a.archived);
+  const activeAnimals = animals.filter(isAnimalActive);
+  const latestWeightByAnimal = new Map<string, WeightRecord>();
+
+  for (const record of weightRecords) {
+    const current = latestWeightByAnimal.get(record.animal_id);
+    const candidateTime = new Date(record.record_date).getTime();
+    const currentTime = current ? new Date(current.record_date).getTime() : Number.NEGATIVE_INFINITY;
+    if (
+      !current ||
+      candidateTime > currentTime ||
+      (!Number.isFinite(currentTime) && Number.isFinite(candidateTime))
+    ) {
+      latestWeightByAnimal.set(record.animal_id, record);
+    }
+  }
 
   activeAnimals.forEach((animal) => {
     if (animal.vaccination_status === 'Overdue') {
@@ -89,7 +93,7 @@ export function generateDailyAlerts(
         id: `vacc-overdue-${animal.id}`,
         type: 'Vaccination',
         title: `${animal.name} — Lampas na sa schedule ng bakuna`,
-        description: `Lampas na sa takdang petsa ang bakuna ni ${animal.name}. Bantayan ang posibleng sintomas ng sakit at mag-iskedyul agad ng pagbabakuna upang maprotektahan ang kawan.`,
+        description: `Lampas na sa takdang petsa ang bakuna ni ${animal.name}. Mag-iskedyul ng follow-up na bakuna ayon sa tala ng hayop.`,
         priority: 'Critical',
         dueLabel: 'Kailangan ng Aksyon',
         link: '/vaccinations',
@@ -99,35 +103,20 @@ export function generateDailyAlerts(
         id: `vacc-soon-${animal.id}`,
         type: 'Vaccination',
         title: `${animal.name} — Malapit na ang schedule ng bakuna`,
-        description: `Nalalapit na ang takdang araw ng bakuna ni ${animal.name}. Ihanda ang gamot sa imbentaryo at planuhin ang pag-inject sa loob ng linggong ito.`,
+        description: `Nalalapit na ang takdang araw ng bakuna ni ${animal.name}. Suriin ang tala at magplano ng pagbabakuna.`,
         priority: 'Warning',
         dueLabel: 'Ngayong Linggo',
         link: '/vaccinations',
       });
     }
 
-    const animalHealth = healthRecords.filter((h) => h.animal_id === animal.id);
-    const latestHealth = animalHealth.sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime())[0];
-    if (!latestHealth || daysUntil(latestHealth.record_date) < -30) {
-      alerts.push({
-        id: `health-${animal.id}`,
-        type: 'Health',
-        title: `${animal.name} — Kailangan ng regular na pagsusuri`,
-        description: `Matagal nang walang naitalang health check para kay ${animal.name}. Obserbahan ang gana sa pagkain, kilos, at temperatura upang maagapan ang anumang problema.`,
-        priority: 'Normal',
-        dueLabel: 'Sa loob ng 3 araw',
-        link: `/animals/${animal.id}`,
-      });
-    }
-
-    const animalWeights = weightRecords.filter((w) => w.animal_id === animal.id);
-    const latestWeight = animalWeights.sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime())[0];
+    const latestWeight = latestWeightByAnimal.get(animal.id);
     if (!latestWeight || daysUntil(latestWeight.record_date) < -30) {
       alerts.push({
         id: `weight-${animal.id}`,
         type: 'Weight',
         title: `${animal.name} — Oras na para timbangin muli`,
-        description: `Mahigit isang buwan nang hindi natitimbang si ${animal.name}. Timbangin upang matiyak na tama ang dagdag-timbang at maayos ang sustansya ng pakain.`,
+        description: `Mahigit isang buwan nang walang bagong tala ng timbang para kay ${animal.name}. Magtala muli kung kailangan para sa farm records.`,
         priority: 'Normal',
         dueLabel: 'Ngayong Linggo',
         link: `/animals/${animal.id}`,
@@ -203,7 +192,6 @@ export function generateDailyAlerts(
 
 export function generateRecommendations(
   animals: Animal[],
-  healthRecords: HealthRecord[],
   weightRecords: WeightRecord[],
   vaccinations: Vaccination[],
   inventory: InventoryItem[],
@@ -212,44 +200,7 @@ export function generateRecommendations(
 ): { recommendations: SmartRecommendation[]; priorities: PriorityItem[] } {
   const recs: SmartRecommendation[] = [];
   const priorities: PriorityItem[] = [];
-  const activeAnimals = animals.filter((a) => !a.archived);
-
-  // 1. Critical health risk animals
-  const criticalAnimals = activeAnimals.filter(
-    (a) => a.health_status === 'Critical' || a.health_risk_score >= 80,
-  );
-  criticalAnimals.forEach((a) => {
-    recs.push({
-      category: 'Health',
-      title: `${a.name} — May napansing posibleng problema sa kalusugan`,
-      description: 'Mataas ang panganib sa kalusugan. Ihiwalay pansamantala at ikonsulta agad sa beterinaryo o kawani ng bukid.',
-      priority: 'Critical',
-      severity_color: 'red',
-      link: `/animals/${a.id}`,
-    });
-    priorities.push({
-      id: `crit-${a.id}`,
-      severity: 'critical',
-      icon: 'AlertTriangle',
-      title: `${a.name} — May posibleng problema sa kalusugan`,
-      description: 'Kailangan ng agarang atensyon sa kalusugan.',
-      link: `/animals/${a.id}`,
-    });
-  });
-
-  const atRiskAnimals = activeAnimals.filter(
-    (a) => a.health_status === 'At Risk' && a.health_risk_score < 80,
-  );
-  if (atRiskAnimals.length > 0) {
-    recs.push({
-      category: 'Health',
-      title: `${atRiskAnimals.length} alaga ang may binabantayang kalusugan`,
-      description: atRiskAnimals.map((a) => a.name).join(', '),
-      priority: 'Warning',
-      severity_color: 'orange',
-      link: '/health',
-    });
-  }
+  const activeAnimals = animals.filter(isAnimalActive);
 
   // 2. Overdue & due-soon vaccinations
   const overdueVacc = activeAnimals.filter((a) => a.vaccination_status === 'Overdue');
@@ -385,7 +336,7 @@ export function generateRecommendations(
     recs.push({
       category: 'Weight',
       title: `${animalsNoRecentWeight.length} alaga ang kailangang timbangin muli`,
-      description: 'Magtala ng bagong timbang upang masubaybayan ang paglaki at dami ng pakain.',
+      description: 'Magtala ng bagong timbang upang mapanatili ang kasaysayan ng paglaki.',
       priority: 'Normal',
       severity_color: 'blue',
       link: '/animals',
@@ -400,26 +351,6 @@ export function generateRecommendations(
     });
   }
 
-  // 6. No recent health check
-  const animalsNoRecentHealth = activeAnimals.filter((a) => {
-    const animalHealth = healthRecords.filter((h) => h.animal_id === a.id);
-    if (animalHealth.length === 0) return true;
-    const latest = animalHealth.sort(
-      (x, y) => new Date(y.record_date).getTime() - new Date(x.record_date).getTime(),
-    )[0];
-    return daysUntil(latest.record_date) < -30;
-  });
-  if (animalsNoRecentHealth.length > 0) {
-    recs.push({
-      category: 'Health',
-      title: `${animalsNoRecentHealth.length} alaga ang matagal nang walang health check`,
-      description: 'Magsagawa ng regular na obserbasyon upang matiyak na malusog ang mga alaga.',
-      priority: 'Normal',
-      severity_color: 'blue',
-      link: '/health',
-    });
-  }
-
   // 7. Declining weight
   activeAnimals.forEach((a) => {
     const animalWeights = weightRecords.filter((w) => w.animal_id === a.id);
@@ -428,7 +359,7 @@ export function generateRecommendations(
       recs.push({
         category: 'Weight',
         title: `Bumababa ang timbang ni ${a.name}`,
-        description: `Bumaba ang timbang sa pinakahuling tala. Suriin ang pakain at obserbahan kung may senyales ng sipon o uod.`,
+        description: `Bumaba ang timbang sa pinakahuling tala. Suriin ang mga naitalang timbang at magtala muli kung kinakailangan.`,
         priority: 'Warning',
         severity_color: 'orange',
         link: `/animals/${a.id}`,
@@ -468,57 +399,6 @@ export function generateRecommendations(
       title: `${femalesReady.length} inahin ang handa na sa breeding`,
       description: 'Nasa wastong edad at timbang para sa pagpapalahi',
       link: '/breeding',
-    });
-  }
-
-  // 9. Anomaly detection on measurements that were actually recorded
-  activeAnimals.forEach((a) => {
-    if (a.current_temperature !== null) {
-      const temps = healthRecords.filter((r) => r.animal_id === a.id).map((r) => r.temperature).filter((t): t is number => t !== null);
-      if (temps.length >= 3) {
-        const anomaly = detectAnomaly(a.current_temperature, temps, 'temperature');
-        if (anomaly.isAnomaly && anomaly.severity !== 'mild') {
-          recs.push({
-            category: 'Kalusugan',
-            title: `${a.name}: may napansing kakaibang temperatura`,
-            description: anomaly.message,
-            priority: anomaly.severity === 'severe' ? 'Critical' : 'Warning',
-            severity_color: anomaly.severity === 'severe' ? 'red' : 'orange',
-            link: `/animals/${a.id}`,
-          });
-        }
-      }
-    }
-  });
-
-  // 10. Breeding success prediction from recorded breeding events
-  if (breedingRecords.length >= 1) {
-    const breedingData = breedingRecords.map((r) => {
-      const animal = animals.find((a) => a.id === r.animal_id);
-      return {
-        ageMonths: animal?.date_of_birth ? monthsSince(animal.date_of_birth) : 12,
-        weightKg: Number(animal?.weight_kg) || 30,
-        healthStatus: animal?.health_status ?? 'Healthy',
-        species: animal?.species ?? 'Goat',
-        success: r.status === 'Pregnant' || r.status === 'Kidded',
-      };
-    });
-    const nbModel = trainNaiveBayesBreeding(breedingData);
-    activeAnimals.filter((a) => a.sex === 'Female' && a.breeding_status !== 'Pregnant').forEach((a) => {
-      const pred = predictBreedingSuccess(
-        a.date_of_birth ? monthsSince(a.date_of_birth) : 12,
-        Number(a.weight_kg) || 30, a.health_status, a.species, nbModel,
-      );
-      if (pred.probability >= 0.7) {
-        recs.push({
-          category: 'Breeding',
-          title: `Mataas ang tsansa ng tagumpay sa pagpapalahi kay ${a.name} (${Math.round(pred.probability * 100)}%)`,
-          description: pred.recommendation,
-          priority: 'Normal',
-          severity_color: 'green',
-          link: '/breeding',
-        });
-      }
     });
   }
 

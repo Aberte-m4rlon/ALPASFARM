@@ -2,36 +2,41 @@ import { type ReactNode, useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../lib/auth';
 import { useFarmData } from '../../lib/useFarmData';
+import { isAnimalActive } from '../../lib/animalLifecycle';
 import { useNotifications } from '../../context/NotificationContext';
 import { AppSidebar } from './AppSidebar';
 import { MobileSidebar } from './MobileSidebar';
 import { MobileBottomNav } from './MobileBottomNav';
 import { AppHeader } from './AppHeader';
 import { FloatingAICloud } from '../FloatingAICloud';
+import { BreedingDueAlertCenter } from '../domain/breeding/BreedingDueAlertCenter';
 
 export const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
-  '/dashboard':        { title: 'Buod ng Bukid',        subtitle: 'Pangkalahatang kalagayan at mga gawain sa iyong bukid ngayong araw' },
+  '/dashboard':        { title: 'Kalagayan ng Bukid', subtitle: 'Tingnan ang mga kailangang asikasuhin para sa mga alaga.' },
   '/animals':          { title: 'Kambing at Tupa',      subtitle: 'Pamamahala ng mga kambing at tupa sa bukid' },
-  '/health':           { title: 'Kalusugan at Gamot',   subtitle: 'Mga naitalang tala, gamutan, at paalala para sa kawan.' },
-  '/breeding':         { title: 'Breeding',             subtitle: 'Pagpaparami, pagbubuntis, at panganganak ng kambing at tupa' },
+  '/mortality':        { title: 'Mga Namatay na Hayop', subtitle: 'Kasaysayan ng mga kambing at tupang namatay.' },
+  '/treatments':       { title: 'Mga Gamutan', subtitle: 'Mga naitalang gamot para sa bawat alaga.' },
+  '/breeding':         { title: 'Pagpaparami', subtitle: 'Pagbubuntis at panganganak ng kambing at tupa.' },
   '/sales':            { title: 'Benta ng Kambing at Tupa', subtitle: 'Pamamahala sa pagbebenta ng kambing at tupa at kita' },
   '/vaccinations':     { title: 'Mga Bakuna',           subtitle: 'Iskedyul ng bakuna at mga paalala' },
-  '/feed':             { title: 'Pamamahala ng Pakain', subtitle: 'Talaan ng konsumo at nutrisyon sa pakain' },
-  '/inventory':        { title: 'Farm Inventory',       subtitle: 'Buod ng lahat ng mayroon sa bukid.' },
+  '/inventory':        { title: 'Gamot at Gamit', subtitle: 'Tingnan ang natitirang gamot at gamit sa bukid.' },
   '/reports':          { title: 'Mga Ulat',             subtitle: 'Mga ulat sa kalusugan, bakuna, at bukid' },
-  '/analytics':        { title: 'Analytics',            subtitle: 'Pagsusuri sa pag-unlad ng bukid' },
-  '/recommendations':  { title: 'Smart Recommendations',subtitle: 'AI-powered na mungkahi para sa bukid' },
   '/daily-alerts':     { title: 'Mga Paalala',          subtitle: 'Mga alerto at paalala sa bukid' },
-  '/notifications':    { title: 'Mga Paalala',          subtitle: 'Mga alerto at notification' },
-  '/activity-log':     { title: 'Activity Log',         subtitle: 'Kasaysayan ng mga gawain sa bukid' },
-  '/myai':             { title: 'AI Farm Assistant',    subtitle: 'Katuwang sa pagsasaka at kalusugan ng kambing at tupa' },
-  '/camera-screening': { title: 'Camera Monitoring',   subtitle: 'Pagkilala sa hayop at pagsubaybay sa pagdaan sa gate.' },
-  '/livestock-monitoring': { title: 'Camera Monitoring', subtitle: 'Pagkilala sa hayop at pagsubaybay sa pagdaan sa gate.' },
-  '/scanner':          { title: 'QR Scanner',           subtitle: 'I-scan ang QR code ng kambing o tupa' },
-  '/admin':            { title: 'Mga User',             subtitle: 'Pamamahala ng mga user at bukid' },
+  '/activity-log':     { title: 'Kasaysayan ng Bukid', subtitle: 'Mga pagbabagong ginawa sa talaan ng bukid.' },
+  '/archived-records': { title: 'Mga Naka-archive', subtitle: 'Tingnan o ibalik ang mga itinagong tala.' },
+  '/myai':             { title: 'Katulong sa Bukid', subtitle: 'Magtanong tungkol sa mga tala ng bukid.' },
+  '/livestock-monitoring': { title: 'Camera sa Gate', subtitle: 'Bilang at pagdaan ng mga hayop.' },
+  '/health-screening': { title: 'Suriin ang Hayop', subtitle: 'Tingnan ang mga nakikitang senyales sa kambing o tupa.' },
+  '/admin':            { title: 'Mga Miyembro', subtitle: 'Pamahalaan ang mga taong may access sa bukid.' },
   '/super-admin':      { title: 'Super Admin',          subtitle: 'Pangkalahatang kontrol sa system' },
   '/settings':         { title: 'Mga Setting',          subtitle: 'Mga setting at detalye ng bukid' },
 };
+
+const PAGES_WITH_OWN_HEADING = new Set([
+  '/dashboard', '/animals', '/treatments', '/breeding', '/sales', '/vaccinations',
+  '/inventory', '/reports', '/daily-alerts', '/activity-log', '/archived-records',
+  '/livestock-monitoring', '/health-screening', '/admin', '/super-admin', '/settings',
+]);
 
 export interface AppShellProps {
   children: ReactNode;
@@ -54,10 +59,11 @@ export function AppShell({ children }: AppShellProps) {
 
   const pathKey = Object.keys(PAGE_TITLES).find((k) => location.pathname.startsWith(k)) ?? '/dashboard';
   const pageTitle = PAGE_TITLES[pathKey] ?? { title: 'AlpasFarm', subtitle: '' };
+  const pageOwnsTitle = PAGES_WITH_OWN_HEADING.has(pathKey) && !(pathKey === '/animals' && location.pathname !== '/animals');
 
   // ── Badges ──────────────────────────────────────────────────────────────────
   const unreadNotifs = unreadCount;
-  const overdueVacc  = farmData.animals.filter((a) => a.vaccination_status === 'Overdue' && !a.archived && !a.is_sold && a.status !== 'Sold').length;
+  const overdueVacc  = farmData.animals.filter((a) => a.vaccination_status === 'Overdue' && isAnimalActive(a)).length;
   const lowStock     = farmData.inventory.filter((i) => Number(i.quantity) <= Number(i.minimum_stock)).length;
 
   function getBadge(to: string): number {
@@ -90,6 +96,7 @@ export function AppShell({ children }: AppShellProps) {
         <AppHeader
           title={pageTitle.title}
           subtitle={pageTitle.subtitle}
+          showPageTitle={!pageOwnsTitle}
           onOpenMobileNav={() => setMobileSidebarOpen(true)}
           user={user}
           role={role}
@@ -105,11 +112,14 @@ export function AppShell({ children }: AppShellProps) {
         <main className="content">{children}</main>
       </div>
 
-      {/* AI Cloud Floating Assistant (hidden on full-screen camera scanner) */}
-      {location.pathname !== '/camera-screening' && location.pathname !== '/livestock-monitoring' && <FloatingAICloud />}
+      {/* Hide the floating assistant on camera monitoring so it does not cover the live preview. */}
+      {location.pathname !== '/livestock-monitoring' && <FloatingAICloud />}
 
       {/* Mobile Fixed Bottom Navigation (<= 768px) */}
       <MobileBottomNav role={role} getBadge={getBadge} />
+
+      {/* Database-backed birth reminders stay available across authenticated pages. */}
+      <BreedingDueAlertCenter />
     </div>
   );
 }

@@ -1,7 +1,6 @@
 import { Card } from '../../ui/Card';
 import { AnimalImage } from './AnimalImage';
 import { AnimalStatusBadge } from './AnimalStatusBadge';
-import { AnimalHealthBadge } from './AnimalHealthBadge';
 import { QrCode, ChevronRight, Scale } from 'lucide-react';
 import type { Animal } from '../../../types';
 
@@ -86,7 +85,6 @@ export function AnimalCard({
 
         {/* Badges Row */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <AnimalHealthBadge status={animal.health_status} size="sm" />
           {animal.breeding_status && <AnimalStatusBadge status={animal.breeding_status} size="sm" />}
           {animal.weight_kg !== null && animal.weight_kg !== undefined && (
             <span

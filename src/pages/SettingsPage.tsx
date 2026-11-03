@@ -1,35 +1,30 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useFarmData } from '../lib/useFarmData';
 import { supabase } from '../lib/supabase';
-import { useAuth } from '../lib/auth';
+import { isAdminRole, useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/Toast';
-import { Camera, KeyRound, Eye, EyeOff, User, Phone, Mail, MapPin, Building2, ShieldCheck, Bot, Sparkles, Check } from 'lucide-react';
+import { KeyRound, Eye, EyeOff, User, Building2, ShieldCheck, Camera } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input, FormField } from '../components/ui/Input';
-import { InstallButton } from '../components/pwa';
 import { NotificationPreferencesCard } from '../components/domain/notifications/NotificationPreferencesCard';
+import { getFarmCameraGateSettings, saveFarmCameraGateSettings } from '../lib/gateDetection';
 
 export function SettingsPage() {
   const farmData = useFarmData();
   const { user, profile } = useAuth();
   const toast = useToast();
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  // Profile state
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const canManageCameraCounting = profile?.role === 'farm_manager' || isAdminRole(profile?.role ?? null);
+  const [cameraGateLineY, setCameraGateLineY] = useState(0.55);
+  const [savedCameraGateLineY, setSavedCameraGateLineY] = useState(0.55);
+  const [cameraGateSettingsReady, setCameraGateSettingsReady] = useState(false);
+  const [cameraGateSettingsAvailable, setCameraGateSettingsAvailable] = useState(false);
+  const [savingCameraGateSettings, setSavingCameraGateSettings] = useState(false);
+  const [cameraGateSettingsError, setCameraGateSettingsError] = useState('');
   const [pwForm, setPwForm] = useState({ current: '', newPw: '', confirm: '' });
   const [showPw, setShowPw] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
   const [pwError, setPwError] = useState('');
-
-  // Load avatar from user metadata
-  useEffect(() => {
-    if (user?.user_metadata?.avatar_url) {
-      setAvatarUrl(user.user_metadata.avatar_url);
-    }
-  }, [user]);
 
   // ── Change Password ──────────────────────────────────────────────────────────
   const handleChangePassword = async () => {
@@ -43,48 +38,12 @@ export function SettingsPage() {
       if (error) throw error;
       toast('Matagumpay na napalitan ang password.', 'success');
       setPwForm({ current: '', newPw: '', confirm: '' });
-    } catch (err) {
-      setPwError(err instanceof Error ? err.message : 'Hindi maiproseso ang pagpapalit ng password.');
+    } catch {
+      setPwError('Hindi napalitan ang password. Suriin ang iyong koneksyon at subukan muli.');
     } finally {
       setSavingPw(false);
     }
   };
-
-  // ── Upload Profile Photo ─────────────────────────────────────────────────────
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !user) return;
-    if (file.size > 2 * 1024 * 1024) { toast('Dapat mas maliit sa 2 MB ang larawan.', 'danger'); return; }
-    if (!file.type.startsWith('image/')) { toast('Pumili lamang ng wastong image file.', 'danger'); return; }
-
-    setUploadingAvatar(true);
-    try {
-      // Upload to Supabase Storage (requires "avatars" bucket to be created)
-      const ext = file.name.split('.').pop();
-      const path = `avatars/${user.id}.${ext}`;
-      const { error: uploadError } = await supabase.storage.from('avatars').upload(path, file, { upsert: true });
-      if (uploadError) throw uploadError;
-
-      // Get permanent public URL
-      const { data } = supabase.storage.from('avatars').getPublicUrl(path);
-      const url = data.publicUrl + `?t=${Date.now()}`;
-
-      // Save to user metadata so it persists across sessions
-      const { error: updateError } = await supabase.auth.updateUser({ data: { avatar_url: url } });
-      if (updateError) throw updateError;
-
-      setAvatarUrl(url);
-      toast('Matagumpay na na-update ang larawan ng profile.', 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Pumalya ang pag-upload.';
-      toast(`Pumalya ang pag-upload: ${msg}. Siguraduhing nilikha ang "avatars" storage bucket sa Supabase.`, 'danger');
-    } finally {
-      setUploadingAvatar(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
-  };
-
-  const initials = user?.email ? user.email[0].toUpperCase() : 'F';
 
   // Owner & Public Profile contact & privacy state
   const [ownerName, setOwnerName] = useState('');
@@ -121,8 +80,6 @@ export function SettingsPage() {
     farm_name: 'AlpasFarm',
     target_weight_kg: 40,
     gestation_days: 150,
-    temp_critical: 40,
-    heart_rate_high: 90,
     expiry_warning_days: 15,
     vaccine_due_days: 30,
     breeding_min_age_months: 8,
@@ -131,13 +88,59 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (!user || !canManageCameraCounting) return;
+    let cancelled = false;
+    setCameraGateSettingsReady(false);
+    setCameraGateSettingsAvailable(false);
+    setCameraGateSettingsError('');
+    void getFarmCameraGateSettings().then((settings) => {
+      if (cancelled) return;
+      setCameraGateSettingsAvailable(true);
+      setCameraGateLineY(settings.gate_line_y);
+      setSavedCameraGateLineY(settings.gate_line_y);
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        setCameraGateSettingsError(error instanceof Error
+          ? error.message
+          : 'Hindi makuha ang naka-save na configuration ng counting line.');
+      }
+    }).finally(() => {
+      if (!cancelled) setCameraGateSettingsReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [canManageCameraCounting, user?.id]);
+
+  const handleSaveCameraGateSettings = async () => {
+    if (!user || savingCameraGateSettings || !cameraGateSettingsReady) return;
+    if (!navigator.onLine) {
+      setCameraGateSettingsError('Kailangan ng internet para ma-save ang counting settings.');
+      return;
+    }
+    setSavingCameraGateSettings(true);
+    setCameraGateSettingsError('');
+    try {
+      const saved = await saveFarmCameraGateSettings({
+        gate_line_y: cameraGateLineY,
+        entry_flow: 'top-to-bottom',
+      });
+      setCameraGateLineY(saved.gate_line_y);
+      setSavedCameraGateLineY(saved.gate_line_y);
+      toast('Na-save ang CCTV counting settings. Awtomatikong makukuha ng gateway ang bagong pwesto.', 'success');
+    } catch (error) {
+      setCameraGateSettingsError(error instanceof Error
+        ? error.message
+        : 'Hindi na-save ang CCTV counting settings. Suriin ang koneksyon at subukan muli.');
+    } finally {
+      setSavingCameraGateSettings(false);
+    }
+  };
+
+  useEffect(() => {
     if (farmData.settings) {
       setForm({
         farm_name: farmData.settings.farm_name,
         target_weight_kg: Number(farmData.settings.target_weight_kg),
         gestation_days: farmData.settings.gestation_days,
-        temp_critical: Number(farmData.settings.temp_critical),
-        heart_rate_high: farmData.settings.heart_rate_high,
         expiry_warning_days: farmData.settings.expiry_warning_days,
         vaccine_due_days: farmData.settings.vaccine_due_days,
         breeding_min_age_months: farmData.settings.breeding_min_age_months,
@@ -184,8 +187,8 @@ export function SettingsPage() {
 
       toast('Matagumpay na na-save ang mga setting at profile.', 'success');
       farmData.refresh();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'May problema sa pag-save ng mga setting.', 'danger');
+    } catch {
+      toast('Hindi na-save ang mga setting. Suriin ang iyong koneksyon at subukan muli.', 'danger');
     } finally {
       setSaving(false);
     }
@@ -210,61 +213,16 @@ export function SettingsPage() {
         </p>
       </div>
 
-      {/* ── PWA App Installation Card ── */}
-      <InstallButton variant="card" />
-
       {/* ── Profile Section ── */}
       <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
         <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
           <User size={16} color="var(--color-primary, #238B45)" />
-          Profile ng User
+          Account
         </div>
 
-        {/* Avatar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 24 }}>
-          <div style={{ position: 'relative' }}>
-            <div style={{
-              width: 80, height: 80, borderRadius: '50%',
-              background: avatarUrl ? 'transparent' : 'linear-gradient(135deg, #238B45, #176B35)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 28, fontWeight: 800, color: '#fff',
-              overflow: 'hidden', flexShrink: 0,
-              border: '3px solid var(--border-light, rgba(255,255,255,0.15))',
-            }}>
-              {avatarUrl
-                ? <img src={avatarUrl} alt="avatar" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                : initials}
-            </div>
-            <button
-              onClick={() => fileRef.current?.click()}
-              disabled={uploadingAvatar}
-              style={{
-                position: 'absolute', bottom: 0, right: 0,
-                width: 26, height: 26, borderRadius: '50%',
-                background: 'var(--color-primary, #238B45)', color: '#fff', border: '2px solid var(--color-surface, #fff)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                cursor: 'pointer', fontSize: 12,
-              }}
-              title="Mag-upload ng larawan"
-            >
-              <Camera size={12} />
-            </button>
-            <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleAvatarUpload} />
-          </div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>{user?.email}</div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginTop: 2 }}>Magbubukid · AlpasFarm</div>
-            <Button
-              variant="secondary"
-              size="sm"
-              style={{ marginTop: 8 }}
-              onClick={() => fileRef.current?.click()}
-              loading={uploadingAvatar}
-              leftIcon={<Camera size={13} />}
-            >
-              Palitan ang Larawan
-            </Button>
-          </div>
+        <div style={{ marginBottom: 18 }}>
+          <div style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 12 }}>Naka-sign in bilang</div>
+          <div style={{ fontWeight: 700, fontSize: 14, marginTop: 3 }}>{user?.email}</div>
         </div>
 
         {/* Change Password */}
@@ -345,11 +303,12 @@ export function SettingsPage() {
           </FormField>
         </div>
 
-        {/* Public Profile Privacy Controls */}
-        <div style={{ borderTop: '1px solid var(--border-light, rgba(255,255,255,0.08))', paddingTop: 14 }}>
+        <details className="farmer-settings-more" style={{ marginBottom: 0 }}>
+          <summary>Privacy ng animal QR profile</summary>
+          <div className="farmer-settings-more-content">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, marginBottom: 10, color: 'var(--color-text-primary, #1e293b)' }}>
             <ShieldCheck size={15} color="var(--color-primary, #238B45)" />
-            Mga Kontrol sa Privacy ng Pampublikong Profile
+            Piliin ang impormasyong makikita sa QR profile
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, cursor: 'pointer' }}>
@@ -380,46 +339,109 @@ export function SettingsPage() {
               <span>Ipakita ang Lokasyon ng Bukid sa Public Profile</span>
             </label>
           </div>
-        </div>
+          </div>
+        </details>
       </Card>
+
+      {canManageCameraCounting && (
+        <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 15, marginBottom: 4 }}>
+            <Camera size={16} color="var(--color-primary, #238B45)" />
+            CCTV Counting Settings
+          </div>
+          <p style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 12, margin: '0 0 16px' }}>
+            Dito lang baguhin ang counting line. Awtomatikong kukunin ng camera gateway ang naka-save na pwesto; hindi mabubura o mare-reset ang kasalukuyan at nakaraang bilang.
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 18, alignItems: 'start' }}>
+            <label style={{ display: 'grid', gap: 8, fontSize: 13, fontWeight: 700 }}>
+              <span>Counting Line Position</span>
+              <strong style={{ color: 'var(--color-primary, #238B45)', fontSize: 18 }}>
+                {cameraGateSettingsReady ? `${Math.round(cameraGateLineY * 100)}% down` : 'Loading…'}
+              </strong>
+              <input
+                aria-label="Counting line position"
+                type="range"
+                min="25"
+                max="75"
+                step="1"
+                value={Math.round(cameraGateLineY * 100)}
+                disabled={!cameraGateSettingsReady || !cameraGateSettingsAvailable || savingCameraGateSettings}
+                onChange={(event) => {
+                  setCameraGateLineY(Number(event.target.value) / 100);
+                  setCameraGateSettingsError('');
+                }}
+                style={{ width: '100%', accentColor: 'var(--color-primary, #238B45)' }}
+              />
+              <small style={{ color: 'var(--color-text-secondary, #475569)', fontWeight: 400 }}>
+                Pumili ng posisyon mula 25% hanggang 75% pababa sa camera frame.
+              </small>
+            </label>
+
+            <div style={{ display: 'grid', gap: 8, alignContent: 'start' }}>
+              <strong style={{ fontSize: 13 }}>Entry Direction</strong>
+              <div aria-label="Entry direction: Pababa = Pumasok" style={{ minHeight: 42, display: 'flex', alignItems: 'center', padding: '0 12px', border: '1px solid var(--glass-border, #d6e2d9)', borderRadius: 10, background: 'var(--alpafarm-surface-soft, #f3f8f4)', color: 'var(--color-text-primary, #174B2A)', fontSize: 14, fontWeight: 800 }}>
+                Pababa = Pumasok
+              </div>
+              <small style={{ color: 'var(--color-text-secondary, #475569)' }}>OUTSIDE → INSIDE. Fixed na direksyon para sa lahat ng CCTV counting.</small>
+            </div>
+          </div>
+
+          {cameraGateSettingsError && (
+            <div role="alert" style={{ marginTop: 12, borderRadius: 9, border: '1px solid rgba(180,35,24,.2)', background: 'rgba(180,35,24,.07)', color: '#b42318', padding: '9px 12px', fontSize: 12 }}>
+              {cameraGateSettingsError}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 16 }}>
+            <span style={{ color: 'var(--color-text-secondary, #475569)', fontSize: 11 }} aria-live="polite">
+              {cameraGateSettingsReady && !cameraGateSettingsError && Math.abs(cameraGateLineY - savedCameraGateLineY) < 0.005
+                ? 'Naka-save ang configuration'
+                : cameraGateSettingsReady && !cameraGateSettingsError ? 'May hindi pa naka-save na pagbabago' : ''}
+            </span>
+            <Button
+              variant="primary"
+              onClick={handleSaveCameraGateSettings}
+              loading={savingCameraGateSettings}
+              disabled={!cameraGateSettingsReady || !cameraGateSettingsAvailable || savingCameraGateSettings || Math.abs(cameraGateLineY - savedCameraGateLineY) < 0.005}
+            >
+              I-save ang Counting Settings
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {/* ── MGA KAGUSTUHAN SA NOTIFICATION (IN-APP, SMS, EMAIL) ── */}
       <NotificationPreferencesCard contactPhone={contactNumber} />
 
-      <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
-        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Mga Limitasyon ng Kalusugan</div>
-        <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginBottom: 14 }}>
-          Ginagamit ang mga limitasyong ito sa mga naitalang vital signs at health alerts.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14 }}>
-          {numField('Kritikal na Temperatura (°C)', 'temp_critical', 'Lampas dito ay magbibigay ng kritikal na alerto')}
-          {numField('Mataas na Heart Rate (BPM)', 'heart_rate_high', 'Lampas dito ay magbibigay ng babala sa bilis ng tibok ng puso')}
-        </div>
-      </Card>
+      <details className="farmer-settings-more">
+        <summary>Iba pang setting ng bukid</summary>
+        <div className="farmer-settings-more-content">
+          <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
+            <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Pag-aanak</div>
+            <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginBottom: 14 }}>
+              Baguhin lamang kung iba ang karaniwang iskedyul ng inyong bukid.
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
+              {numField('Tagal ng pagbubuntis (araw)', 'gestation_days', 'Karaniwang 150 araw para sa kambing at tupa.')}
+              {numField('Pinakamababang edad sa pag-aanak (buwan)', 'breeding_min_age_months')}
+              {numField('Pinakamababang timbang sa pag-aanak (kg)', 'breeding_min_weight_kg')}
+            </div>
+          </Card>
 
-      <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
-        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Mga Setting sa Breeding</div>
-        <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginBottom: 14 }}>
-          Ginagamit sa pagtatantya ng panganganak at pagsusuri ng kahandaan sa pagpaparami.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
-          {numField('Araw ng Pagbubuntis (Gestation Days)', 'gestation_days', 'Pamantayan: 150 araw para sa kambing at tupa')}
-          {numField('Pinakamababang Edad sa Breeding (buwan)', 'breeding_min_age_months')}
-          {numField('Pinakamababang Timbang sa Breeding (kg)', 'breeding_min_weight_kg')}
+          <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
+            <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Mga paalala at target</div>
+            <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginBottom: 14 }}>
+              Ang mga halagang ito ang ginagamit para sa mga paalala at pagtatantya.
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
+              {numField('Target na timbang (kg)', 'target_weight_kg', 'Gabay lamang sa pagtatantya ng timbang.')}
+              {numField('Paalala bago mapaso (araw)', 'expiry_warning_days')}
+              {numField('Paalala sa bakuna bago ang takdang araw', 'vaccine_due_days')}
+            </div>
+          </Card>
         </div>
-      </Card>
-
-      <Card variant="glass" padding="lg" style={{ marginBottom: 20 }}>
-        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Paglaki at Imbentaryo</div>
-        <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginBottom: 14 }}>
-          Ginagamit sa pagtatantya kung kailan maaaring ibenta at sa mga paalala sa stock.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
-          {numField('Target na Timbang (kg)', 'target_weight_kg', 'Para sa pagtatantya kung handa nang ibenta')}
-          {numField('Babala sa Paso / Expiry (araw)', 'expiry_warning_days', 'Magpapadala ng paalala kapag nalalapit nang mag-expire')}
-          {numField('Iskedyul ng Bakuna (araw)', 'vaccine_due_days', 'Magpapadala ng paalala ilang araw bago ang takdang bakuna')}
-        </div>
-      </Card>
+      </details>
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 30 }}>
         <Button variant="primary" onClick={handleSave} loading={saving}>

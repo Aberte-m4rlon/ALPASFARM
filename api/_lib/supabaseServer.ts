@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 let cachedClient: SupabaseClient | null = null;
+let cachedServiceRoleClient: SupabaseClient | null = null;
 
 export function getSupabaseServer(): SupabaseClient | null {
   if (cachedClient) return cachedClient;
@@ -27,4 +28,18 @@ export function getSupabaseServer(): SupabaseClient | null {
   });
 
   return cachedClient;
+}
+
+/** Server-side database writes that must bypass end-user RLS. Never falls back to an anon key. */
+export function getSupabaseServiceRole(): SupabaseClient | null {
+  if (cachedServiceRoleClient) return cachedServiceRoleClient;
+
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  if (!supabaseUrl || !serviceRoleKey) return null;
+
+  cachedServiceRoleClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return cachedServiceRoleClient;
 }

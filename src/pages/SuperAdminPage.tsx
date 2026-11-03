@@ -6,21 +6,17 @@
  * - The browser never receives a Supabase service-role key; cross-account admin
  *   actions must go through a separately authenticated server endpoint.
  *
- * ROOT CAUSE OF 0 USERS (fixed):
- * - Previously relied solely on svcClient.auth.admin.listUsers()
- * - That API requires a valid service_role key at runtime
- * - If the key is missing/wrong in Vercel env vars, it returns empty silently
- * - Browser queries are limited by database RLS; auth.admin enrichment is
- *   expected to fail with the public anon client and is only best-effort.
+ * Cross-account data and mutations are served by /api/admin/users after the
+ * server verifies the caller's session and administrator role.
  */
 import { useState, useEffect } from 'react';
-import { createClient } from '@supabase/supabase-js';
 import { useAuth } from '../lib/auth';
+import { adminApi } from '../lib/adminApi';
 import { useToast } from '../components/ui/Toast';
 import { useNavigate } from 'react-router-dom';
 import {
-  Users, PawPrint, ShieldAlert, ShieldCheck, RefreshCw, Trash2,
-  CheckCircle, Mail, HeartPulse, Crown, UserCog, Database,
+  Users, PawPrint, ShieldAlert, ShieldCheck, RefreshCw,
+  CheckCircle, Mail, Crown, UserCog, Database,
   Activity, AlertTriangle, X, LayoutDashboard,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
@@ -28,21 +24,12 @@ import { StatCard } from '../components/ui/StatCard';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
-import { Modal, ModalHeader, ModalBody, ModalFooter, ConfirmDialog } from '../components/ui/Modal';
+import { Modal, ModalHeader, ModalBody, ModalFooter } from '../components/ui/Modal';
 import { FormField, Select } from '../components/ui/Input';
 import { FilterToolbar, FilterSearch, FilterSelect } from '../components/FilterToolbar';
 import { formatDate } from '../lib/analytics';
-import { type UserRole, ALL_ROLES, getRoleLabel, SUPER_ADMIN_EMAILS_FALLBACK } from '../lib/auth';
+import { type UserRole, ALL_ROLES, getRoleLabel } from '../lib/auth';
 import { supabase } from '../lib/supabase';
-
-// ── Service client ─────────────────────────────────────────────────────────────
-// Uses anon key with authenticated admin session
-const SERVICE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
-const svcClient = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  SERVICE_KEY,
-  { auth: { autoRefreshToken: false, persistSession: false } }
-);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface UserRow {
@@ -51,7 +38,6 @@ interface UserRow {
   created_at: string;
   last_sign_in_at: string | null;
   animal_count: number;
-  health_count: number;
   farm_name: string | null;
   role: UserRole;
   is_active: boolean;
@@ -80,13 +66,12 @@ export function SuperAdminPage() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [stats, setStats] = useState({
-    totalUsers: 0, totalAnimals: 0, totalHealth: 0, activeFarms: 0,
+    totalUsers: 0, totalAnimals: 0,
     superAdmins: 0, sysAdmins: 0, farmManagers: 0, activeUsers: 0,
   });
   const [expandedUser, setExpandedUser] = useState<string | null>(null);
   const [editRoleUser, setEditRoleUser] = useState<UserRow | null>(null);
   const [newRole, setNewRole] = useState<UserRole>('farm_manager');
-  const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserRow | null>(null);
   const [savingRole, setSavingRole] = useState(false);
 
   const isSuperAdmin = role === 'super_admin';
@@ -105,7 +90,7 @@ export function SuperAdminPage() {
         <p style={{ color: 'var(--text-secondary)', fontSize: 14, maxWidth: 360 }}>
           Kinakailangan ang pahintulot ng Super Administrator upang mabuksan ang pahinang ito.
         </p>
-        <button className="btn btn-primary" onClick={() => navigate('/dashboard')}>Bumalik sa Buod ng Bukid</button>
+        <button className="btn btn-primary" onClick={() => navigate('/dashboard')}>Bumalik sa Goat and Sheep Status (Katayuan ng Kambing at Tupa)</button>
       </div>
     );
   }
@@ -114,91 +99,13 @@ export function SuperAdminPage() {
   const loadUsers = async () => {
     setLoading(true);
     setLoadError(null);
-
-    if (!SERVICE_KEY) {
-      setLoadError('Database client is not configured. Siguraduhing naka-set ang VITE_SUPABASE_URL at VITE_SUPABASE_ANON_KEY.');
-      setLoading(false);
-      return;
-    }
-
     try {
-      // ── Step 1: Load only profiles allowed by the signed-in user's RLS rules. ──
-      const profilesRes = await svcClient
-        .from('profiles')
-        .select('id, role, full_name, is_active, created_at, email');
-
-      if (profilesRes.error) {
-        throw new Error(`Profiles query failed: ${profilesRes.error.message}`);
-      }
-
-      const profilesData = profilesRes.data ?? [];
-
-      // ── Step 2: Try auth.admin.listUsers for email enrichment ──
-      // NOTE: This only works if the service key is accepted server-side.
-      // If it fails, we fall back to profile IDs — users will show as "user-XXXX"
-      // until emails are available. Non-critical — does NOT block dashboard load.
-      let authUsers: Record<string, { email: string; last_sign_in_at: string | null; created_at: string }> = {};
-      try {
-        const authRes = await svcClient.auth.admin.listUsers({ perPage: 500 });
-        if (!authRes.error && authRes.data?.users) {
-          authRes.data.users.forEach((u: any) => {
-            authUsers[u.id] = {
-              email: u.email ?? '',
-              last_sign_in_at: u.last_sign_in_at ?? null,
-              created_at: u.created_at ?? '',
-            };
-          });
-        }
-        // Silently ignore auth.admin errors — profiles data is sufficient
-      } catch {
-        // auth.admin not available in this context — continue with profiles only
-      }
-
-      // ── Step 3: Load farm data via service client (bypasses RLS for system-wide view) ──
-      const [animalsRes, healthRes, settingsRes] = await Promise.all([
-        svcClient.from('animals').select('user_id'),
-        svcClient.from('health_records').select('user_id'),
-        svcClient.from('settings').select('user_id, farm_name'),
-      ]);
-
-      const animalMap: Record<string, number> = {};
-      const healthMap: Record<string, number> = {};
-      const farmMap: Record<string, string> = {};
-
-      animalsRes.data?.forEach((a: any) => { animalMap[a.user_id] = (animalMap[a.user_id] || 0) + 1; });
-      healthRes.data?.forEach((h: any) => { healthMap[h.user_id] = (healthMap[h.user_id] || 0) + 1; });
-      settingsRes.data?.forEach((s: any) => { if (s.farm_name) farmMap[s.user_id] = s.farm_name; });
-
-      // ── Step 4: Build rows from profiles ──
-      const rows: UserRow[] = profilesData.map((p: any) => {
-        // Email: from auth.admin enrichment if available, else from profiles.email column, else fallback
-        const authEntry = authUsers[p.id];
-        const email = authEntry?.email || p.email || `user-${p.id.slice(0, 8)}`;
-        const emailLower = email.toLowerCase();
-        const resolvedRole: UserRole = (
-          SUPER_ADMIN_EMAILS_FALLBACK.includes(emailLower) && p.role !== 'super_admin'
-        ) ? 'super_admin' : (p.role as UserRole);
-
-        return {
-          id: p.id,
-          email,
-          created_at: authEntry?.created_at ?? p.created_at ?? '',
-          last_sign_in_at: authEntry?.last_sign_in_at ?? null,
-          animal_count: animalMap[p.id] || 0,
-          health_count: healthMap[p.id] || 0,
-          farm_name: farmMap[p.id] || null,
-          role: resolvedRole,
-          is_active: p.is_active ?? true,
-          full_name: p.full_name ?? null,
-        };
-      });
+      const { users: rows } = await adminApi<{ users: UserRow[] }>('/api/admin/users');
 
       setUsers(rows);
       setStats({
         totalUsers: rows.length,
-        totalAnimals: Object.values(animalMap).reduce((s, v) => s + v, 0),
-        totalHealth: Object.values(healthMap).reduce((s, v) => s + v, 0),
-        activeFarms: rows.filter(u => u.animal_count > 0).length,
+        totalAnimals: rows.reduce((sum, row) => sum + row.animal_count, 0),
         superAdmins: rows.filter(u => u.role === 'super_admin').length,
         sysAdmins: rows.filter(u => u.role === 'system_admin').length,
         farmManagers: rows.filter(u => u.role === 'farm_manager').length,
@@ -231,11 +138,10 @@ export function SuperAdminPage() {
     }
     setSavingRole(true);
     try {
-      const { error } = await svcClient
-        .from('profiles')
-        .update({ role: newRole, updated_at: new Date().toISOString() })
-        .eq('id', editRoleUser.id);
-      if (error) throw error;
+      await adminApi('/api/admin/users', {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'role', userId: editRoleUser.id, role: newRole }),
+      });
       toast(`Role updated to ${getRoleLabel(newRole)} for ${editRoleUser.email}.`, 'success');
       setEditRoleUser(null);
       loadUsers();
@@ -257,42 +163,20 @@ export function SuperAdminPage() {
       }
     }
     try {
-      const { error } = await svcClient
-        .from('profiles')
-        .update({ is_active: !u.is_active, updated_at: new Date().toISOString() })
-        .eq('id', u.id);
-      if (error) throw error;
+      await adminApi('/api/admin/users', {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'active', userId: u.id, isActive: !u.is_active }),
+      });
       toast(`Account ${!u.is_active ? 'activated' : 'deactivated'}.`, 'success');
       loadUsers();
     } catch (err) {
-      toast('Failed to update account status.', 'danger');
-    }
-  };
-
-  // ── Delete user ───────────────────────────────────────────────────────────
-  const handleDeleteUser = async () => {
-    if (!confirmDeleteUser) return;
-    if (confirmDeleteUser.id === user?.id) { toast('You cannot delete your own account.', 'danger'); return; }
-    if (confirmDeleteUser.role === 'super_admin') {
-      const superCount = users.filter(u => u.role === 'super_admin').length;
-      if (superCount <= 1) { toast('Cannot delete the last Super Administrator.', 'danger'); return; }
-    }
-    try {
-      const { error } = await svcClient.auth.admin.deleteUser(confirmDeleteUser.id);
-      if (error) throw error;
-      // Also delete profile row
-      await supabase.from('profiles').delete().eq('id', confirmDeleteUser.id);
-      toast(`User ${confirmDeleteUser.email} deleted.`, 'success');
-      setConfirmDeleteUser(null);
-      loadUsers();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to delete user.', 'danger');
+      toast(err instanceof Error ? err.message : 'Failed to update account status.', 'danger');
     }
   };
 
   const sendReset = async (email: string) => {
     try {
-      const { error } = await svcClient.auth.resetPasswordForEmail(email);
+      const { error } = await supabase.auth.resetPasswordForEmail(email);
       if (error) throw error;
       toast(`Password reset sent to ${email}.`, 'success');
     } catch {
@@ -353,7 +237,7 @@ export function SuperAdminPage() {
       <div style={{ display: 'flex', gap: 4, marginBottom: 24, background: 'var(--glass-surface)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)', border: '1px solid var(--glass-border)', borderRadius: 999, padding: 5, width: 'fit-content', flexWrap: 'wrap' }}>
         {(['dashboard', 'users', 'system'] as Tab[]).map(t => (
           <button key={t} onClick={() => setTab(t)} style={tabStyle(t)}>
-            {t === 'dashboard' ? 'Buod ng Sistema' : t === 'users' ? 'Pamamahala ng mga User' : 'Kalagayan ng Sistema'}
+            {t === 'dashboard' ? 'Kalagayan ng Sistema' : t === 'users' ? 'Pamamahala ng mga User' : 'Kalagayan ng Sistema'}
           </button>
         ))}
       </div>
@@ -367,7 +251,6 @@ export function SuperAdminPage() {
             <StatCard icon={<ShieldCheck size={18} />} accentColor="green" value={loading ? '—' : stats.sysAdmins} label="System Admins" />
             <StatCard icon={<CheckCircle size={18} />} accentColor="green" value={loading ? '—' : stats.farmManagers} label="Farm Managers" />
             <StatCard icon={<PawPrint size={18} />} accentColor="green" value={loading ? '—' : stats.totalAnimals} label="Kabuuang Kambing at Tupa" />
-            <StatCard icon={<HeartPulse size={18} />} accentColor="green" value={loading ? '—' : stats.totalHealth} label="Mga Health Record" />
           </div>
 
           {/* Role distribution */}
@@ -503,11 +386,6 @@ export function SuperAdminPage() {
                                 <Button variant="ghost" size="sm" title="Magpadala ng password reset" onClick={() => sendReset(u.email)}>
                                   <Mail size={13} />
                                 </Button>
-                                {!isMe && u.role !== 'super_admin' && (
-                                  <Button variant="ghost" size="sm" title="Burahin" onClick={() => setConfirmDeleteUser(u)} style={{ color: '#EF4444' }}>
-                                    <Trash2 size={13} />
-                                  </Button>
-                                )}
                               </div>
                             </td>
                           </tr>
@@ -516,7 +394,6 @@ export function SuperAdminPage() {
                               <td colSpan={8} style={{ background: 'var(--color-surface-elevated, rgba(255,255,255,0.03))', padding: '12px 20px' }}>
                                 <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', fontSize: 12 }}>
                                   <span><strong>ID:</strong> <code style={{ fontSize: 11, opacity: 0.7 }}>{u.id.slice(0, 20)}…</code></span>
-                                  <span><strong>Mga Health Record:</strong> {u.health_count}</span>
                                   {u.farm_name && <span><strong>Bukid:</strong> {u.farm_name}</span>}
                                 </div>
                               </td>
@@ -541,9 +418,8 @@ export function SuperAdminPage() {
               <Activity size={16} color="#238B45" /> Kalusugan ng Sistema (System Health)
             </div>
             {[
-              { label: 'Authentication (Pag-login / Pagrehistro)', status: 'Maayos / Umaandar', ok: true },
-              { label: 'Database (profiles at talaan)', status: loadError ? 'May Problema' : 'Konektado', ok: !loadError },
-              { label: 'AI Service (Cloud Vision at Scanner)', status: 'Aktibo sa Cloud', ok: null },
+              { label: 'Authentication (aktibong session)', status: user ? 'May aktibong session' : 'Walang session', ok: Boolean(user) },
+              { label: 'Database (profiles at talaan)', status: loading ? 'Sinusuri' : loadError ? 'May Problema' : 'Konektado', ok: loading ? null : !loadError },
               { label: 'Application (Web Client)', status: 'Maayos / Umaandar', ok: true },
             ].map(s => (
               <div key={s.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderBottom: '1px solid var(--border-light)' }}>
@@ -579,34 +455,15 @@ export function SuperAdminPage() {
               <Database size={16} color="#238B45" /> Impormasyon ng Database
             </div>
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
-              <span><strong>Project:</strong> bsotlxbvanpwengftfli</span>
               <span><strong>User table:</strong> public.profiles</span>
               <span><strong>Kabuuang profiles:</strong> {loading ? '…' : users.length}</span>
             </div>
             <p style={{ fontSize: 12, color: 'var(--color-text-secondary, #475569)', marginTop: 12, lineHeight: 1.6 }}>
-              Siguraduhing naka-set ang <code>SUPABASE_SERVICE_ROLE_KEY</code> sa server environment variables para sa
-              serverless admin APIs (auth.admin operations). Gumagana ang browser profiles table gamit ang anon key.
+              Kailangan ang <code>SUPABASE_SERVICE_ROLE_KEY</code> sa server environment para gumana ang ligtas na
+              user-management API. Mananatili ito sa server at hindi ilalagay sa browser.
             </p>
           </Card>
 
-          {/* Database-backed health overview */}
-          <Card variant="glass" padding="lg">
-            <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <HeartPulse size={16} color="#238B45" /> Mga Health Record
-            </div>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              {[
-                { label: 'Kabuuang Hayop', value: String(stats.totalAnimals) },
-                { label: 'Naitalang Health Check', value: String(stats.totalHealth) },
-                { label: 'Aktibong Bukid', value: String(stats.activeFarms) },
-              ].map((m) => (
-                <div key={m.label} style={{ padding: '8px 12px', borderRadius: 10, background: 'var(--color-surface-elevated, rgba(255,255,255,0.03))', border: '1px solid var(--border-light)', textAlign: 'center' }}>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text-primary, #0f172a)' }}>{m.value}</div>
-                  <div style={{ fontSize: 11, color: 'var(--color-text-secondary, #475569)' }}>{m.label}</div>
-                </div>
-              ))}
-            </div>
-          </Card>
         </div>
       )}
 
@@ -646,17 +503,6 @@ export function SuperAdminPage() {
         </Modal>
       )}
 
-      {/* ── Delete confirm ── */}
-      <ConfirmDialog
-        open={!!confirmDeleteUser}
-        title="Burahin ang User"
-        message={`Sigurado ka bang nais mong burahin si ${confirmDeleteUser?.email}? Permanenteng mabubura ang user at lahat ng datos ng kanilang bukid. Hindi na ito maibabalik kapag nabura.`}
-        confirmLabel="Oo, Burahin"
-        cancelLabel="Huwag Muna"
-        danger
-        onConfirm={handleDeleteUser}
-        onCancel={() => setConfirmDeleteUser(null)}
-      />
     </div>
   );
 }

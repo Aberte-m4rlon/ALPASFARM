@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   DollarSign,
   Scale,
@@ -32,13 +32,15 @@ import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Modal, ModalHeader, ModalBody, ModalFooter } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
+import { isAnimalActive } from '../lib/animalLifecycle';
 
 export function SalesPage() {
   const { user, role } = useAuth();
   const isSuperAdmin = role === 'super_admin';
-  const { animals, sales, refresh } = useFarmData();
+  const { animals, sales, refresh, loading } = useFarmData();
   const { toast } = useToast();
   const location = useLocation();
+  const navigate = useNavigate();
 
   // Modal states
   const [isSellModalOpen, setIsSellModalOpen] = useState(false);
@@ -52,6 +54,7 @@ export function SalesPage() {
   const [buyerContact, setBuyerContact] = useState<string>('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('Bayad na');
   const [amountReceived, setAmountReceived] = useState<string>('');
+  const [remainingBalanceInput, setRemainingBalanceInput] = useState<string>('');
   const [saleDate, setSaleDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState<string>('');
   const [formStep, setFormStep] = useState<'input' | 'confirm'>('input');
@@ -64,15 +67,24 @@ export function SalesPage() {
 
   // Check URL query parameter ?action=add to auto-open modal
   useEffect(() => {
+    if (loading) return;
     const params = new URLSearchParams(location.search);
     if (params.get('action') === 'add') {
+      resetForm();
+      const requestedAnimalId = params.get('animalId') || '';
+      const requestedAnimal = animals.find((animal) => animal.id === requestedAnimalId && isAnimalActive(animal));
+      if (requestedAnimal) {
+        setSelectedAnimalId(requestedAnimal.id);
+        setSoldWeight(requestedAnimal.weight_kg ? String(requestedAnimal.weight_kg) : '');
+      }
       setIsSellModalOpen(true);
+      navigate(location.pathname, { replace: true });
     }
-  }, [location.search]);
+  }, [location.search, loading, animals, navigate, location.pathname]);
 
   // Active animals available for sale (belonging to current user and not archived/sold)
   const availableAnimals = useMemo(() => {
-    return animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+    return animals.filter(isAnimalActive);
   }, [animals]);
 
   // Selected animal object
@@ -91,14 +103,55 @@ export function SalesPage() {
   const remainingBalance = useMemo(() => {
     const price = parseFloat(sellingPrice) || 0;
     if (paymentStatus === 'Bayad na') return 0;
+    if (paymentStatus === 'Pending') return price;
+    const enteredBalance = parseFloat(remainingBalanceInput);
+    if (Number.isFinite(enteredBalance)) return enteredBalance;
     const received = parseFloat(amountReceived) || 0;
     return Math.max(0, price - received);
-  }, [sellingPrice, amountReceived, paymentStatus]);
+  }, [sellingPrice, amountReceived, paymentStatus, remainingBalanceInput]);
 
   // Summary Metrics
   const metrics = useMemo(() => {
     return calculateSalesMetrics(sales);
   }, [sales]);
+
+  const salesAnalytics = useMemo(() => {
+    const now = new Date();
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth() - (5 - index), 1);
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      return {
+        key,
+        label: new Intl.DateTimeFormat('fil-PH', { month: 'short' }).format(date),
+        count: 0,
+        revenue: 0,
+        received: 0,
+      };
+    });
+    const monthly = new Map(months.map((month) => [month.key, month]));
+    for (const sale of sales) {
+      const key = String(sale.sale_date || '').slice(0, 7);
+      const month = monthly.get(key);
+      if (!month) continue;
+      month.count += 1;
+      month.revenue += Number(sale.selling_price || 0);
+      month.received += Number(sale.amount_received || 0);
+    }
+    const maxMonthlyRevenue = Math.max(0, ...months.map((month) => month.revenue));
+    const goats = sales.filter((sale) => sale.species === 'Goat');
+    const sheep = sales.filter((sale) => sale.species === 'Sheep');
+    const sumRevenue = (items: AnimalSale[]) => items.reduce((sum, sale) => sum + Number(sale.selling_price || 0), 0);
+    const totalSpeciesCount = goats.length + sheep.length;
+
+    return {
+      months,
+      maxMonthlyRevenue,
+      goats: { count: goats.length, revenue: sumRevenue(goats), share: totalSpeciesCount ? goats.length / totalSpeciesCount * 100 : 0 },
+      sheep: { count: sheep.length, revenue: sumRevenue(sheep), share: totalSpeciesCount ? sheep.length / totalSpeciesCount * 100 : 0 },
+    };
+  }, [sales]);
+
+  const formatPeso = (value: number) => `₱${value.toLocaleString('en-PH', { maximumFractionDigits: 0 })}`;
 
   // Filtered sales records for the table
   const filteredSales = useMemo(() => {
@@ -129,6 +182,7 @@ export function SalesPage() {
     setBuyerContact('');
     setPaymentStatus('Bayad na');
     setAmountReceived('');
+    setRemainingBalanceInput('');
     setSaleDate(new Date().toISOString().split('T')[0]);
     setNotes('');
     setFormStep('input');
@@ -162,6 +216,13 @@ export function SalesPage() {
       toast('Ilagay ang wastong presyo ng pagbebenta (₱).', 'danger');
       return;
     }
+    if (paymentStatus === 'May Kulang') {
+      const balanceNum = parseFloat(remainingBalanceInput);
+      if (!Number.isFinite(balanceNum) || balanceNum < 0 || balanceNum > priceNum) {
+        toast('Ilagay ang wastong natitirang balanse (₱), mula 0 hanggang sa presyo ng benta.', 'danger');
+        return;
+      }
+    }
     setFormStep('confirm');
   };
 
@@ -174,7 +235,9 @@ export function SalesPage() {
     const priceNum = parseFloat(sellingPrice);
     const receivedNum = paymentStatus === 'Bayad na'
       ? priceNum
-      : parseFloat(amountReceived) || 0;
+      : paymentStatus === 'Pending'
+        ? 0
+        : priceNum - parseFloat(remainingBalanceInput);
 
     const res = await recordAnimalSale({
       userId: user.id,
@@ -197,7 +260,7 @@ export function SalesPage() {
       handleCloseModal();
       await refresh();
     } else {
-      toast(res.error || 'Nagkaroon ng problema sa pagtatala ng benta.', 'danger');
+      toast('Hindi naitala ang benta. Suriin ang mga detalye at subukan muli.', 'danger');
     }
   };
 
@@ -338,6 +401,65 @@ export function SalesPage() {
           </Button>
         </div>
       )}
+
+      <section className="sales-analytics" aria-labelledby="sales-analytics-title">
+        <div className="sales-analytics-heading">
+          <div>
+            <h2 id="sales-analytics-title">Analytics ng benta</h2>
+            <p>Aktuwal na tala sa huling 6 na buwan at paghahambing ng kambing at tupa.</p>
+          </div>
+          <span className="sales-analytics-period"><Calendar size={14} /> Huling 6 na buwan</span>
+        </div>
+        <div className="sales-analytics-grid">
+          <div className="sales-analytics-panel">
+            <div className="sales-analytics-panel-title">
+              <div><strong>Benta bawat buwan</strong><span>Kabuuang halaga ng naitalang bentahan</span></div>
+              <TrendingUp size={18} aria-hidden="true" />
+            </div>
+            {sales.length === 0 ? (
+              <div className="sales-analytics-empty">Wala pang naitalang benta para maipakita ang trend.</div>
+            ) : (
+              <div className="sales-month-chart" role="img" aria-label="Bar chart ng kabuuang benta sa bawat buwan sa huling anim na buwan">
+                {salesAnalytics.months.map((month) => {
+                  const barHeight = salesAnalytics.maxMonthlyRevenue ? Math.max(month.revenue ? 8 : 3, month.revenue / salesAnalytics.maxMonthlyRevenue * 100) : 3;
+                  return (
+                    <div className="sales-month-column" key={month.key} title={`${month.label}: ${formatPeso(month.revenue)}, ${month.count} benta`}>
+                      <strong className="sales-month-value">{month.revenue ? formatPeso(month.revenue) : '₱0'}</strong>
+                      <div className="sales-month-track"><div className="sales-month-bar" style={{ height: `${barHeight}%` }} /></div>
+                      <span>{month.label}</span>
+                      <small>{month.count} {month.count === 1 ? 'benta' : 'benta'}</small>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="sales-analytics-panel">
+            <div className="sales-analytics-panel-title">
+              <div><strong>Ayon sa hayop</strong><span>Bilang at kabuuang presyo ng nabenta</span></div>
+              <Scale size={18} aria-hidden="true" />
+            </div>
+            {sales.length === 0 ? (
+              <div className="sales-analytics-empty">Lalabas dito ang paghahambing kapag may naitalang benta.</div>
+            ) : (
+              <div className="sales-species-breakdown">
+                {([
+                  { key: 'goat', label: 'Kambing', color: 'var(--alpafarm-primary)', ...salesAnalytics.goats },
+                  { key: 'sheep', label: 'Tupa', color: 'var(--alpafarm-leaf)', ...salesAnalytics.sheep },
+                ]).map((item) => (
+                  <div className="sales-species-row" key={item.key}>
+                    <div className="sales-species-row-heading"><strong>{item.label}</strong><span>{item.count} ulo · {formatPeso(item.revenue)}</span></div>
+                    <div className="sales-species-track" role="progressbar" aria-label={`Bahagi ng ${item.label} sa benta`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.share)}>
+                      <div style={{ width: `${item.share}%`, background: item.color }} />
+                    </div>
+                  </div>
+                ))}
+                <div className="sales-analytics-note">Kasama sa paghahambing ang kambing at tupa lamang.</div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* ── 6. Search + Filter Section ── */}
       <Card variant="default" padding="sm">
@@ -971,9 +1093,19 @@ export function SalesPage() {
                     placeholder="Halimbawa: 6500"
                     value={sellingPrice}
                     onChange={(e) => {
-                      setSellingPrice(e.target.value);
+                      const nextPrice = e.target.value;
+                      setSellingPrice(nextPrice);
                       if (paymentStatus === 'Bayad na') {
-                        setAmountReceived(e.target.value);
+                        setAmountReceived(nextPrice);
+                        setRemainingBalanceInput('0');
+                      } else if (paymentStatus === 'May Kulang') {
+                        const nextPriceNum = parseFloat(nextPrice) || 0;
+                        const enteredBalance = parseFloat(remainingBalanceInput);
+                        const nextBalance = Number.isFinite(enteredBalance)
+                          ? enteredBalance
+                          : Math.max(0, nextPriceNum - (parseFloat(amountReceived) || 0));
+                        setRemainingBalanceInput(nextPrice ? String(nextBalance) : '');
+                        setAmountReceived(nextPrice ? String(nextPriceNum - nextBalance) : amountReceived);
                       }
                     }}
                     required
@@ -1110,8 +1242,16 @@ export function SalesPage() {
                         setPaymentStatus(st);
                         if (st === 'Bayad na') {
                           setAmountReceived(sellingPrice);
+                          setRemainingBalanceInput('0');
                         } else if (st === 'Pending') {
                           setAmountReceived('0');
+                          setRemainingBalanceInput(sellingPrice ? sellingPrice : '');
+                        } else {
+                          const priceNum = parseFloat(sellingPrice) || 0;
+                          const receivedNum = parseFloat(amountReceived) || 0;
+                          const nextReceived = receivedNum >= priceNum && priceNum > 0 ? 0 : receivedNum;
+                          setAmountReceived(String(nextReceived));
+                          setRemainingBalanceInput(sellingPrice ? String(priceNum - nextReceived) : '');
                         }
                       }}
                       style={{
@@ -1140,9 +1280,20 @@ export function SalesPage() {
                       <input
                         type="number"
                         min="0"
+                        max={sellingPrice || undefined}
+                        step="0.01"
                         placeholder="Hal. 3000"
                         value={amountReceived}
-                        onChange={(e) => setAmountReceived(e.target.value)}
+                        onChange={(e) => {
+                          const nextReceived = e.target.value;
+                          setAmountReceived(nextReceived);
+                          const priceNum = parseFloat(sellingPrice) || 0;
+                          setRemainingBalanceInput(
+                            nextReceived !== '' && priceNum > 0
+                              ? String(priceNum - (parseFloat(nextReceived) || 0))
+                              : '',
+                          );
+                        }}
                         style={{
                           width: '100%',
                           height: '38px',
@@ -1160,13 +1311,26 @@ export function SalesPage() {
                     </div>
                     <div>
                       <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--color-text-secondary, #475569)', marginBottom: 4 }}>
-                        Natitirang Balanse
+                        Natitirang Balanse (₱)
                       </label>
-                      <div
+                      <input
+                        type="number"
+                        min="0"
+                        max={sellingPrice || undefined}
+                        step="0.01"
+                        placeholder="Hal. 6000"
+                        value={remainingBalanceInput}
+                        onChange={(e) => {
+                          const nextBalance = e.target.value;
+                          setRemainingBalanceInput(nextBalance);
+                          const priceNum = parseFloat(sellingPrice) || 0;
+                          if (nextBalance !== '' && priceNum > 0) {
+                            setAmountReceived(String(priceNum - (parseFloat(nextBalance) || 0)));
+                          }
+                        }}
                         style={{
+                          width: '100%',
                           height: '38px',
-                          display: 'flex',
-                          alignItems: 'center',
                           padding: '0 10px',
                           borderRadius: '8px',
                           background: 'rgba(245, 158, 11, 0.12)',
@@ -1175,10 +1339,9 @@ export function SalesPage() {
                           fontSize: '13px',
                           fontWeight: 800,
                           boxSizing: 'border-box',
+                          outline: 'none',
                         }}
-                      >
-                        ₱{remainingBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                      </div>
+                      />
                     </div>
                   </div>
                 )}
@@ -1268,7 +1431,7 @@ export function SalesPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                   <Receipt size={18} color="var(--color-primary, #238B45)" />
                   <span style={{ fontSize: '15px', fontWeight: 800, color: 'var(--color-primary, #238B45)' }}>
-                    Buod ng Pagbebenta
+                    Pangkalahatang Tala ng Benta
                   </span>
                 </div>
 

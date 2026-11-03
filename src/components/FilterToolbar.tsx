@@ -3,7 +3,7 @@ import { Search, ChevronDown, Check, X } from 'lucide-react';
 
 /* ==========================================================================
    REUSABLE LIQUID GLASS FILTER TOOLBAR & CONTROLS
-   One row on desktop + horizontal scroll on mobile. Zero page scroll.
+   Flexible rows that wrap on narrow screens.
    Visible borders in both Light & Dark modes. No green accents.
    ========================================================================== */
 
@@ -42,7 +42,7 @@ export interface FilterSearchProps {
 export function FilterSearch({
   value,
   onChange,
-  placeholder = 'Search name or ID...',
+  placeholder = 'Maghanap ng pangalan o ID...',
   style,
   minWidth,
   maxWidth,
@@ -81,7 +81,8 @@ export function FilterSearch({
             alignItems: 'center',
             justifyContent: 'center',
           }}
-          title="Clear search"
+          title="Burahin ang paghahanap"
+          aria-label="Burahin ang paghahanap"
         >
           <X size={13} />
         </button>
@@ -144,7 +145,7 @@ export function FilterSelect({
         className="filter-select"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        aria-label={ariaLabel || 'Filter'}
+        aria-label={ariaLabel || 'Salain'}
         style={{
           ...(icon ? { paddingLeft: 30 } : {}),
         }}
@@ -219,17 +220,17 @@ export function FilterDateRange({
         className="filter-date-input"
         value={fromValue}
         onChange={(e) => onFromChange(e.target.value)}
-        title="Start date"
-        aria-label="Start date"
+        title="Petsa mula"
+        aria-label="Petsa mula"
       />
-      <span style={{ color: 'var(--filter-secondary)', fontSize: 12, fontWeight: 600 }}>to</span>
+      <span style={{ color: 'var(--filter-secondary)', fontSize: 12, fontWeight: 600 }}>hanggang</span>
       <input
         type="date"
         className="filter-date-input"
         value={toValue}
         onChange={(e) => onToChange(e.target.value)}
-        title="End date"
-        aria-label="End date"
+        title="Petsa hanggang"
+        aria-label="Petsa hanggang"
       />
     </div>
   );
@@ -292,7 +293,7 @@ export interface FilterResetButtonProps {
   label?: string;
 }
 
-export function FilterResetButton({ onClick, label = 'Clear filters' }: FilterResetButtonProps) {
+export function FilterResetButton({ onClick, label = 'I-reset ang salain' }: FilterResetButtonProps) {
   return (
     <button
       type="button"

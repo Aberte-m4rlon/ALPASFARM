@@ -1,18 +1,23 @@
+import { isAnimalActive } from './animalLifecycle';
+
 export type DomainGateDirection = 'entry' | 'exit';
 
 export interface DomainGateEvent {
   animal_id: string;
   direction: DomainGateDirection;
-  qr_verified: boolean;
+  qr_verified?: boolean;
+  eartag_verified?: boolean;
   created_at: string;
 }
 
 export interface FarmAnimalQrRecord {
   id: string;
   user_id: string;
+  public_qr_token?: string | null;
   tag_id: string;
   name: string;
   species: string;
+  eartag_number?: number | null;
   archived?: boolean | null;
   is_sold?: boolean | null;
   status?: string | null;
@@ -28,13 +33,7 @@ export function getActiveAnimals<T extends {
   is_sold?: boolean | null;
   status?: string | null;
 }>(animals: T[]): T[] {
-  return animals.filter((animal) =>
-    animal.archived !== true &&
-    animal.is_sold !== true &&
-    animal.status?.toLowerCase() !== 'sold' &&
-    animal.status?.toLowerCase() !== 'deceased' &&
-    animal.status?.toLowerCase() !== 'transferred',
-  );
+  return animals.filter(isAnimalActive);
 }
 
 export function isGateScanDebounced(priorScanAt: number | undefined, now: number, debounceMs: number): boolean {
@@ -53,10 +52,69 @@ export function shouldPlayNewActiveAlertSound(
   return soundEnabled && alerts.some((alert) => alert.status === 'active' && !seenAlertIds.has(alert.id));
 }
 
+export function normalizeEartagNumber(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+
+  const rawValue = typeof value === 'number' ? String(value) : String(value).trim();
+  if (!rawValue) return null;
+
+  if (!/^[0-9]{1,6}$/.test(rawValue)) return null;
+  const parsed = Number(rawValue);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  return String(parsed);
+}
+
+export function getAnimalEartagNumber(tagId: string | null | undefined): string | null {
+  if (!tagId) return null;
+  return normalizeEartagNumber(tagId);
+}
+
+export function isValidEartagNumber(value: string | number | null | undefined): boolean {
+  return normalizeEartagNumber(value) !== null;
+}
+
+export function normalizeEartagCode(value: string | number | null | undefined): string | null {
+  return normalizeEartagNumber(value);
+}
+
+export function resolveFarmAnimalEartag<T extends FarmAnimalQrRecord>(
+  rawValue: string,
+  farmId: string,
+  farmAnimals: T[],
+): FarmQrResolution<T> {
+  const decoded = rawValue.trim();
+  if (!decoded) {
+    return { status: 'unknown', message: 'Walang nabasang eartag number.' };
+  }
+
+  let normalizedReference: string;
+  try {
+    normalizedReference = decodeURIComponent(decoded).trim();
+  } catch {
+    return { status: 'unknown', message: 'Hindi mabasa ang eartag number.' };
+  }
+  const candidateNumber = normalizeEartagNumber(normalizedReference);
+  if (!candidateNumber) {
+    return { status: 'unknown', message: 'Hindi valid ang eartag number.' };
+  }
+
+  const animal = getActiveAnimals(farmAnimals).find((candidate) => {
+    if (candidate.user_id !== farmId) return false;
+    return normalizeEartagNumber(candidate.eartag_number) === candidateNumber;
+  });
+
+  if (!animal) {
+    return { status: 'unknown', message: 'Hindi ma-verify ang eartag number sa mga aktibong hayop ng bukid na ito.' };
+  }
+
+  return { status: 'verified', animal };
+}
+
 export function getGateAnimalSets(expectedIds: string[], events: readonly DomainGateEvent[]) {
-  const confirmed = new Set(events.filter((event) => event.qr_verified).map((event) => event.animal_id));
+  const hasVerifiedIdentity = (event: DomainGateEvent) => Boolean(event.qr_verified || event.eartag_verified);
+  const confirmed = new Set(events.filter(hasVerifiedIdentity).map((event) => event.animal_id));
   const latestDirection = new Map<string, DomainGateDirection>();
-  for (const event of events.filter((candidate) => candidate.qr_verified).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+  for (const event of events.filter(hasVerifiedIdentity).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     latestDirection.set(event.animal_id, event.direction);
   }
   const inside = new Set(
@@ -64,6 +122,14 @@ export function getGateAnimalSets(expectedIds: string[], events: readonly Domain
   );
   const missing = expectedIds.filter((id) => !confirmed.has(id));
   return { confirmed, inside, missing };
+}
+
+export function resolveAnimalByEartag<T extends FarmAnimalQrRecord>(
+  rawValue: string,
+  farmId: string,
+  farmAnimals: T[],
+): FarmQrResolution<T> {
+  return resolveFarmAnimalEartag(rawValue, farmId, farmAnimals);
 }
 
 export function resolveFarmAnimalQr<T extends FarmAnimalQrRecord>(
@@ -79,25 +145,20 @@ export function resolveFarmAnimalQr<T extends FarmAnimalQrRecord>(
     try {
       const payload = JSON.parse(decoded) as {
         type?: unknown;
-        animalId?: unknown;
-        farmId?: unknown;
+        publicToken?: unknown;
       };
       if (
         payload.type !== 'alpasfarm_animal' ||
-        typeof payload.animalId !== 'string' ||
-        typeof payload.farmId !== 'string'
+        typeof payload.publicToken !== 'string'
       ) {
         return { status: 'unknown', message: 'Hindi valid na AlpasFarm animal QR.' };
       }
-      if (payload.farmId !== farmId) {
-        return { status: 'unknown', message: 'Ang QR na ito ay nakatala sa ibang bukid.' };
-      }
-      reference = payload.animalId;
+      reference = payload.publicToken;
     } catch {
       return { status: 'unknown', message: 'Hindi mabasa ang animal QR.' };
     }
   } else {
-    const urlReference = decoded.match(/\/(?:animals|public)\/([^/?#]+)/i)?.[1];
+    const urlReference = decoded.match(/\/public\/([^/?#]+)/i)?.[1];
     try {
       reference = decodeURIComponent(urlReference ?? decoded);
     } catch {
@@ -106,13 +167,21 @@ export function resolveFarmAnimalQr<T extends FarmAnimalQrRecord>(
   }
 
   const normalizedReference = reference.toLowerCase();
+  const numericReference = normalizeEartagNumber(reference);
   const animal = getActiveAnimals(farmAnimals).find((candidate) =>
     candidate.user_id === farmId &&
-    (candidate.id.toLowerCase() === normalizedReference ||
-      candidate.tag_id.trim().toLowerCase() === normalizedReference),
+    (candidate.public_qr_token?.toLowerCase() === normalizedReference ||
+      candidate.tag_id.trim().toLowerCase() === normalizedReference ||
+      (numericReference !== null && normalizeEartagNumber(candidate.tag_id) === numericReference)),
   );
-  if (!animal) {
-    return { status: 'unknown', message: 'Hindi ma-verify ang QR sa mga aktibong hayop ng bukid na ito.' };
+  if (animal) {
+    return { status: 'verified', animal };
   }
-  return { status: 'verified', animal };
+
+  const eartagResolution = resolveFarmAnimalEartag(decoded, farmId, farmAnimals);
+  if (eartagResolution.status === 'verified') {
+    return eartagResolution;
+  }
+
+  return { status: 'unknown', message: 'Hindi ma-verify ang QR sa mga aktibong hayop ng bukid na ito.' };
 }

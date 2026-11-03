@@ -2,7 +2,6 @@
 // Version: 1.0.0
 const CACHE_NAME = 'alpasfarm-shell-v1';
 const STATIC_CACHE = 'alpasfarm-static-v1';
-const MODEL_CACHE = 'alpasfarm-model-v1';
 
 // Static assets forming the core application shell
 const APP_SHELL = [
@@ -35,7 +34,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((name) => {
-          if (name !== CACHE_NAME && name !== STATIC_CACHE && name !== MODEL_CACHE) {
+          if (name !== CACHE_NAME && name !== STATIC_CACHE) {
             console.log('[SW] Deleting old cache:', name);
             return caches.delete(name);
           }
@@ -96,34 +95,6 @@ self.addEventListener('fetch', (event) => {
         );
       })
     );
-    return;
-  }
-
-  // Load the public local detector online first so updated deployments replace
-  // the cached model, and retain a successful copy for later offline scans.
-  if (url.origin === self.location.origin && /\/models\/.*\.onnx$/i.test(url.pathname)) {
-    event.respondWith((async () => {
-      const modelCache = await caches.open(MODEL_CACHE);
-      try {
-        const networkResponse = await fetch(req);
-        if (networkResponse.ok) {
-          try {
-            await modelCache.put(req, networkResponse.clone());
-          } catch (cacheError) {
-            console.warn('[SW] Model cache unavailable; using network response:', cacheError);
-          }
-        }
-        return networkResponse;
-      } catch {
-        const cachedModel = await modelCache.match(req);
-        if (cachedModel) return cachedModel;
-        return new Response('The local animal model is unavailable offline.', {
-          status: 503,
-          statusText: 'Model Unavailable',
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        });
-      }
-    })());
     return;
   }
 

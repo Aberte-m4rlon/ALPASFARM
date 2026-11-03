@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useFarmData } from '../lib/useFarmData';
 import { useNotifications } from '../context/NotificationContext';
 import { generateDailyAlerts, type DailyAlert } from '../lib/recommendations';
+import { matchDailyAlertsWithReadState } from '../lib/dailyAlertMatching';
 import { FilterToolbar, FilterPill } from '../components/FilterToolbar';
 import { sendPushNotifications, generateAlertSummary, copyAlertSummaryToClipboard } from '../lib/alertNotifications';
 import { useToast } from '../components/ui/Toast';
@@ -32,6 +33,7 @@ export function DailyAlertsPage() {
   const {
     notifications,
     unreadCount,
+    loading: notificationsLoading,
     handleNotificationClick,
     markAllAsRead,
     syncAlerts,
@@ -42,44 +44,40 @@ export function DailyAlertsPage() {
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [priorityFilter, setPriorityFilter] = useState('All');
+  const [visibleLimit, setVisibleLimit] = useState(100);
+
+  const {
+    animals,
+    weightRecords,
+    vaccinations,
+    inventory,
+    breedingRecords,
+    settings,
+  } = farmData;
 
   const rawAlerts = useMemo(
     () =>
       generateDailyAlerts(
-        farmData.animals,
-        farmData.healthRecords,
-        farmData.weightRecords,
-        farmData.vaccinations,
-        farmData.inventory,
-        farmData.breedingRecords,
-        farmData.settings ?? undefined
+        animals,
+        weightRecords,
+        vaccinations,
+        inventory,
+        breedingRecords,
+        settings ?? undefined
       ),
-    [farmData]
+    [animals, weightRecords, vaccinations, inventory, breedingRecords, settings]
   );
 
   // Sync alerts with global notifications once farm data is loaded
   useEffect(() => {
-    if (rawAlerts.length > 0) {
-      syncAlerts(rawAlerts);
+    if (!farmData.loading && !notificationsLoading && rawAlerts.length > 0) {
+      void syncAlerts(rawAlerts);
     }
-  }, [rawAlerts, syncAlerts]);
+  }, [farmData.loading, notificationsLoading, rawAlerts, syncAlerts]);
 
   // Map alerts to sync with read status from notifications
   const alertsWithReadState = useMemo(() => {
-    return rawAlerts.map((alert) => {
-      const matchingNotif = notifications.find(
-        (n) =>
-          n.title === alert.title &&
-          (n.type.toLowerCase() === alert.type.toLowerCase())
-      );
-
-      const isRead = matchingNotif ? Boolean(matchingNotif.read || matchingNotif.is_read) : false;
-      return {
-        ...alert,
-        matchingNotif,
-        isRead,
-      };
-    });
+    return matchDailyAlertsWithReadState(rawAlerts, notifications);
   }, [rawAlerts, notifications]);
 
   const filteredAlerts = useMemo(() => {
@@ -88,9 +86,18 @@ export function DailyAlertsPage() {
     return alertsWithReadState.filter((a) => a.priority === priorityFilter);
   }, [alertsWithReadState, priorityFilter]);
 
+  useEffect(() => {
+    setVisibleLimit(100);
+  }, [priorityFilter]);
+
+  const visibleAlerts = useMemo(
+    () => filteredAlerts.slice(0, visibleLimit),
+    [filteredAlerts, visibleLimit]
+  );
+
   const alertSummary = useMemo(
-    () => generateAlertSummary(rawAlerts, farmData.settings?.farm_name ?? 'AlpasFarm'),
-    [rawAlerts, farmData.settings?.farm_name]
+    () => generateAlertSummary(rawAlerts, settings?.farm_name ?? 'AlpasFarm'),
+    [rawAlerts, settings?.farm_name]
   );
 
   const urgentCount = useMemo(() => {
@@ -102,8 +109,8 @@ export function DailyAlertsPage() {
     try {
       await sendPushNotifications(rawAlerts);
       toast('Naipadala na ang mga alerto sa notipikasyon.', 'success');
-    } catch (err) {
-      toast((err as Error).message || 'Hindi maipadala ang mga notipikasyon.', 'danger');
+    } catch {
+      toast('Hindi naipadala ang mga paalala. Suriin ang koneksyon at subukan muli.', 'danger');
     } finally {
       setSending(false);
     }
@@ -112,9 +119,9 @@ export function DailyAlertsPage() {
   const handleCopySummary = async () => {
     try {
       await copyAlertSummaryToClipboard(rawAlerts, farmData.settings?.farm_name ?? 'AlpasFarm');
-      toast('Nakopya na ang buod sa clipboard.', 'success');
+      toast('Nakopya na ang tala sa clipboard.', 'success');
     } catch {
-      toast('Hindi makopya ang buod.', 'danger');
+      toast('Hindi makopya ang tala.', 'danger');
     }
   };
 
@@ -208,14 +215,14 @@ export function DailyAlertsPage() {
               onClick={() => setSummaryOpen(true)}
               leftIcon={<Mail size={15} />}
             >
-              Tingnan ang Buod
+              Tingnan ang Kalagayan
             </Button>
             <Button
               variant="secondary"
               onClick={handleCopySummary}
               leftIcon={<Copy size={15} />}
             >
-              Kopyahin ang Buod
+              Kopyahin ang mga Paalala
             </Button>
           </div>
         )}
@@ -334,7 +341,7 @@ export function DailyAlertsPage() {
           />
         ) : (
           <div style={{ padding: '6px 16px' }}>
-            {filteredAlerts.map((alert, idx) => {
+            {visibleAlerts.map((alert, idx) => {
               const isUnread = !alert.isRead;
 
               return (
@@ -444,14 +451,24 @@ export function DailyAlertsPage() {
             })}
           </div>
         )}
+        {visibleAlerts.length < filteredAlerts.length && (
+          <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 16px 16px' }}>
+            <Button
+              variant="secondary"
+              onClick={() => setVisibleLimit((limit) => Math.min(limit + 100, filteredAlerts.length))}
+            >
+              Ipakita pa ({filteredAlerts.length - visibleAlerts.length} paalala)
+            </Button>
+          </div>
+        )}
       </Card>
 
       {/* SMS/Email Summary Modal */}
       {summaryOpen && (
         <Modal open={summaryOpen} onClose={() => setSummaryOpen(false)} size="lg">
           <ModalHeader
-            title="Buod ng mga Paalala"
-            subtitle="Kopyahin ang buod na ito para maipadala sa SMS, email, o Messenger"
+            title="Mga Paalala"
+            subtitle="Kopyahin ang mga paalalang ito para maipadala sa SMS, email, o Messenger"
             icon={<Mail size={18} />}
           />
           <ModalBody>

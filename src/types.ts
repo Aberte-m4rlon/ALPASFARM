@@ -1,7 +1,5 @@
 export type Species = 'Goat' | 'Sheep';
 export type Sex = 'Male' | 'Female';
-export type HealthStatus = 'Healthy' | 'Monitor' | 'At Risk' | 'Critical';
-export type RiskLevel = 'Low' | 'Moderate' | 'High' | 'Critical';
 export type BreedingStatus = 'Open' | 'Pregnant' | 'Nursing' | 'Ready' | 'Not Ready' | 'Monitor';
 export type VaccinationStatus = 'Up to Date' | 'Due Soon' | 'Overdue' | 'None';
 export type InventoryTransactionType =
@@ -50,7 +48,12 @@ export type NotificationPriority = Priority | 'critical' | 'high' | 'medium' | '
 export interface Animal {
   id: string;
   user_id: string;
+  public_qr_token?: string;
+  public_profile_enabled?: boolean;
+  public_show_birth_date?: boolean;
   tag_id: string;
+  eartag_number?: number | null;
+  camera_last_eartag_at?: string | null;
   name: string;
   species: Species;
   breed: string | null;
@@ -59,10 +62,6 @@ export interface Animal {
   color_markings: string | null;
   photo_url: string | null;
   weight_kg: number | null;
-  health_status: HealthStatus;
-  health_risk_score: number;
-  current_temperature: number | null;
-  current_heart_rate: number | null;
   breeding_status: BreedingStatus;
   last_mating_date: string | null;
   expected_kidding_date: string | null;
@@ -75,8 +74,34 @@ export interface Animal {
   camera_last_seen_at?: string | null;
   camera_last_qr_at?: string | null;
   notes: string | null;
+  mother_animal_id?: string | null;
+  father_animal_id?: string | null;
+  birth_event_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type MortalityCause = 'disease' | 'accident' | 'birthing_complication' | 'unknown' | 'other';
+
+export interface MortalityRecord {
+  id: string;
+  user_id: string;
+  animal_id: string;
+  date_of_death: string;
+  estimated_time: string | null;
+  cause_of_death: MortalityCause;
+  cause_details: string | null;
+  symptoms_before_death: string | null;
+  previous_health_status: string | null;
+  previous_treatment: string | null;
+  notes: string | null;
+  previous_animal_status: string;
+  recorded_by: string | null;
+  recorded_by_name: string;
+  recorded_at: string;
+  corrected_at: string | null;
+  corrected_by: string | null;
+  correction_reason: string | null;
 }
 
 export interface HealthRecord {
@@ -84,31 +109,8 @@ export interface HealthRecord {
   user_id: string;
   animal_id: string;
   record_date: string;
-  temperature: number | null;
-  heart_rate: number | null;
-  respiratory_rate: number | null;
-  rumen_sounds: 'Normal' | 'Reduced' | 'Absent' | 'Increased';
-  famacha_score: 1 | 2 | 3 | 4 | 5 | null;
-  mucous_membrane: 'Pink' | 'Pale' | 'White' | 'Red' | 'Yellow' | 'Blue';
-  bloat_score: 0 | 1 | 2 | 3;
-  gait: 'Normal' | 'Slight Limp' | 'Severe Limp' | 'Cannot Walk';
-  appetite: 'Normal' | 'Reduced' | 'None';
-  activity_level: 'Normal' | 'Low' | 'Lethargic';
-  cough: boolean;
-  diarrhea: boolean;
-  nasal_discharge: boolean;
-  eye_condition: 'Normal' | 'Discharge' | 'Cloudy';
-  body_condition: 'Good' | 'Fair' | 'Poor';
-  risk_score: number;
-  risk_level: RiskLevel;
   reasons: string | null;
-  recommendation: string | null;
-  detected_conditions: string | null;
   notes: string | null;
-  image_path?: string | null;
-  image_url?: string | null;
-  scan_at?: string | null;
-  scan_timezone?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -138,6 +140,35 @@ export interface BreedingRecord {
   offspring_count: number | null;
   status: 'Planned' | 'Pregnant' | 'Kidded' | 'Failed' | 'Monitor';
   notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BreedingBirthEvent {
+  id: string;
+  user_id: string;
+  breeding_id: string;
+  mother_id: string;
+  father_id: string | null;
+  outcome: 'successful' | 'failed';
+  result_label: string | null;
+  event_date: string;
+  actual_birth_date: string | null;
+  birth_time: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface BreedingDueAlert {
+  id: string;
+  user_id: string;
+  breeding_id: string;
+  animal_id: string;
+  expected_due_date: string;
+  active: boolean;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -214,30 +245,6 @@ export interface InventoryUsageRecord {
   next_due_date?: string | null;
   notes?: string | null;
   created_at: string;
-}
-
-export interface FeedRecord {
-  id: string;
-  user_id: string;
-  animal_id: string;
-  record_date: string;
-  feed_type: string;
-  quantity_kg: number;
-  cost: number;
-  notes: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface MilkRecord {
-  id: string;
-  user_id: string;
-  animal_id: string;
-  record_date: string;
-  yield_litres: number;
-  notes: string | null;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface Notification {
@@ -322,35 +329,12 @@ export interface Recommendation {
   created_at: string;
 }
 
-// Camera Health Screening
-export type ScreeningPrediction =
-  | 'normal_appearance'
-  | 'possible_health_concern'
-  | 'low_confidence';
-
-export interface CameraScreeningRecord {
-  id: string;
-  user_id: string;
-  animal_id: string;
-  image_path: string | null;
-  image_url: string | null;
-  prediction: ScreeningPrediction;
-  confidence: number;
-  model_version: string;
-  quality_score: number;
-  quality_issues: string[];
-  notes: string | null;
-  created_at: string;
-}
-
 export interface Settings {
   id: string;
   user_id: string;
   farm_name: string;
   target_weight_kg: number;
   gestation_days: number;
-  temp_critical: number;
-  heart_rate_high: number;
   expiry_warning_days: number;
   vaccine_due_days: number;
   breeding_min_age_months: number;
@@ -385,53 +369,13 @@ export interface AnimalSale {
 
 // ─── Complete Animal Health Management Module Interfaces ──────────────────────
 
-export type AIRiskCategory = 'Normal' | 'Needs Monitoring' | 'High Risk';
 export type CaseSeverity = 'Mild' | 'Moderate' | 'Severe' | 'Critical';
 export type CaseStatus = 'Open' | 'Under Treatment' | 'Monitoring' | 'Recovered' | 'Closed';
 export type TreatmentRoute = 'Oral' | 'Injectable SC' | 'Injectable IM' | 'Topical' | 'Pour-on' | 'Eye drop';
 export type TreatmentRecordStatus = 'Scheduled' | 'Ongoing' | 'Completed' | 'Discontinued';
-export type DewormingStatus = 'Completed' | 'Scheduled' | 'Overdue';
 export type HealthAlertType =
-  | 'high_risk_assessment'
-  | 'abnormal_vitals'
   | 'pending_vet_review'
-  | 'treatment_follow_up'
-  | 'vaccination_due'
-  | 'deworming_overdue';
-
-export interface HealthAssessment {
-  id: string;
-  user_id: string;
-  animal_id: string;
-  assessment_date: string;
-  temperature: number | null;
-  heart_rate: number | null;
-  respiratory_rate: number | null;
-  appetite: 'Normal' | 'Reduced' | 'None';
-  activity_level: 'Normal' | 'Low' | 'Lethargic';
-  body_condition_score: number | null;
-  cough: boolean;
-  diarrhea: boolean;
-  nasal_discharge: boolean;
-  eye_condition: 'Normal' | 'Discharge' | 'Cloudy' | 'Pale';
-  symptoms: string[];
-  observation_notes: string | null;
-  photo_url?: string | null;
-  photo_path?: string | null;
-  ai_risk_category: AIRiskCategory;
-  ai_risk_score: number;
-  ai_confidence: number | null;
-  ai_model_version: string;
-  ai_explanation: string | null;
-  ai_input_reference?: Record<string, unknown> | null;
-  is_rule_fallback: boolean;
-  urgent_attention_flag: boolean;
-  reviewed_by?: string | null;
-  reviewed_at?: string | null;
-  recorded_by_name?: string | null;
-  created_at: string;
-  updated_at: string;
-}
+  | 'treatment_follow_up';
 
 export interface HealthCase {
   id: string;
@@ -472,22 +416,6 @@ export interface TreatmentRecord {
   withdrawal_end_date?: string | null;
   treatment_notes?: string | null;
   status: TreatmentRecordStatus;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DewormingRecord {
-  id: string;
-  user_id: string;
-  animal_id: string;
-  product_name: string;
-  date_administered: string;
-  next_due_date?: string | null;
-  provider?: string | null;
-  batch_number?: string | null;
-  dosage?: string | null;
-  status: DewormingStatus;
-  notes?: string | null;
   created_at: string;
   updated_at: string;
 }

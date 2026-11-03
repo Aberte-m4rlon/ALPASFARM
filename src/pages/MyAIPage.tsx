@@ -45,7 +45,7 @@ export function MyAIPage() {
         fontSize: 13, color: '#174B2A', fontWeight: 600,
       }}>
         <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#238B45', animation: 'pulse 1.5s ease-in-out infinite' }} />
-        Lilipat sa Buod ng Bukid…
+        Lilipat sa Goat and Sheep Status (Katayuan ng Kambing at Tupa)…
       </div>
       <style>{`@keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.5;transform:scale(1.4)} }`}</style>
     </div>

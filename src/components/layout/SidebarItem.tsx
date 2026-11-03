@@ -28,13 +28,13 @@ export function SidebarItem({
         `alpas-nav-item ${isActive ? 'active' : ''} ${compact ? 'compact' : ''}`
       }
       style={style}
-      aria-label={label}
+      aria-label={badge > 0 ? `${label}, may kailangang tingnan` : label}
     >
       {/* Center Icon with optional notification badge */}
       <span className="alpas-nav-icon">
         {icon}
         {badge > 0 && (
-          <span className="alpas-nav-badge alpas-nav-badge-collapsed">
+          <span className="alpas-nav-badge alpas-nav-badge-collapsed" aria-hidden="true">
             {badge > 99 ? '99+' : badge}
           </span>
         )}
@@ -47,7 +47,7 @@ export function SidebarItem({
 
       {/* Right Notification Badge (expanded state in mobile drawer) */}
       {badge > 0 && (
-        <span className="alpas-nav-badge-expanded">
+        <span className="alpas-nav-badge-expanded" aria-hidden="true">
           {badge > 99 ? '99+' : badge}
         </span>
       )}

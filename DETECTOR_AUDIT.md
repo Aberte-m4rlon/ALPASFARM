@@ -1,48 +1,42 @@
-# AlpasFarm Detector Audit
+# ALPASFARM detector audit
 
-Date: 2026-10-02
+Date: 2026-10-04
 
-## Owner's likely target
+## Active Smart Gate flow
 
-The live camera scanner now uses the newly trained local goat/sheep ONNX detector for species and boxes, then local image rules for cautious visible observations. QR health scans run on-device and do not send images to a cloud vision API. The old `cameraML.ts` MobileNet hook remains a compatibility no-op.
+1. `src/pages/LivestockMonitoringPage.tsx` starts the browser camera and waits for a real frame.
+2. `src/lib/gateDetection.ts` sends camera frames to `/api/gate/detect` with the signed-in Supabase token.
+3. `api/gate/detect.ts` verifies that user and forwards the image and server-only ML key to the private FastAPI service.
+4. `ml-server/app/species_detector.py` loads only the configured YOLO checkpoint, checks its exact `goat`/`sheep` labels, performs inference, and returns actual boxes/counts/confidences.
+5. `src/lib/gateTracking.ts` assigns temporary track IDs and estimates line crossings from detections. QR reading and registered animal lookup are separate; identity/event persistence only follows QR verification.
+6. The existing gate service and migrations persist verified camera crossings, QR identity, and movement observations.
 
-## Live production routing
+The web camera is a phone/laptop browser camera only. No Tapo C320WS RTSP capture or background camera gateway exists in this repository. The page must remain active and authorized by the browser for this path to work.
 
-1. `/camera-screening` renders `LiveObjectDetectionCamera`; the QR-linked health stage enters this camera flow.
-2. Camera, shutter, upload, `AnimalCameraScanModal`, and inline scan paths use `localSpeciesDetector.ts` with ONNX Runtime Web and `goat_sheep_yolov8n.onnx`.
-3. `localAnimalScan.ts` applies local visible-image rules. It reports observations and a manual-check recommendation; it does not diagnose disease or infer temperature, pulse, or breathing.
-4. The former cloud vision routes and client scanner have been removed; no Gemini dependency is required for QR health scanning.
-5. `ml-server/app/main.py` is not referenced by the frontend. It has no checked-in weights in `ml-server/models`, so it falls back to ImageNet MobileNetV2, which is not a goat/sheep detector. Its optional hardcoded ten-class map also disagrees with the repository YAMLs.
+## Previous detector (retired)
 
-## Model and dataset class audit
+- Historical private checkpoint: `ml-server/models/best.pt`, YOLO11n, classes `goat`, `sheep`.
+- SHA-256: `b3fb34569081c821b7338f4823f2d123b4a4529b191a26f2ed5181e02fe8621b`.
+- Checkpoint metadata: 50 epochs, 640 image size, batch 8, source config `/content/AlpasFarm_SplitV2/data.yaml`, saved 2026-10-01.
+- Checkpoint metadata is not the original dataset or a held-out evaluation. `AlpasFarm_SplitV2` data/config and a compatible report are absent from this checkout.
+- The repository's training-angle photos confirm only basic loading/smoke inference. They do not establish precision, recall, mAP, empty-gate rejection, or real-farm performance.
 
-| Pipeline/artifact | Actual classes | Sheep status | Runtime status |
-|---|---|---|---|
-| `public/models/goat_sheep_yolov8n.onnx` | `goat`, `sheep` | Trained class | Live local species detector |
-| `public/models/efficientdet_lite0.tflite` | Pretrained COCO, including `person` and `sheep`; no goat | Real pretrained class, not AlpasFarm-trained | Live local generic detector |
-| `datasets/4skwhnrscr/data.yaml` | `goat_face`, `eye`, `mouth`, `ear`, `goat_body` | Absent | Goat-only training source |
-| `alpasfarm_yolo_goat_health_1000_scaffold/data.yaml` | `goat`, `eye_discharge`, `nasal_discharge`, `skin_lesion`, `abnormal_posture`, `possible_lameness` | Absent | Goat-only scaffold |
-| `ALPASFARM-Goat-Pose/data.yaml` | One `goat` class plus 14 keypoints | Absent | Goat-only pose experiment |
-| `ml-server/app/model_loader.py` | Ten hardcoded anatomical/health labels | Absent | Optional unused server loader |
-| `convert_darknet_yolov4.py` | `goat_face`, `eye`, `mouth`, `ear` | Absent | Legacy inspector; weights absent |
-| Former cloud vision endpoints | Removed from this flow | — | Not deployed |
+This checkpoint is no longer selected by the app. Runtime now expects the next reviewed detector in `ml-server/models/active/best.pt`; until then, species inference reports `model_unavailable`. The prior private weights remain as historical local files and are not mounted by the Hostinger configuration.
 
-`public/models/goat_sheep_yolov8n.onnx` was trained from `Sheep vs Goat.v16i.yolov8.zip`. It is a two-class species detector, separate from the older ML folders and health-label datasets.
+The user reported goat/sheep boxes on an empty room/bed camera view. Treat that as a real false-positive failure case. The raw, labeled camera clip needed to build a repeatable hard-negative test set is not available here. Do not tune the confidence threshold or promote weights based only on screenshots or random frames.
 
-## Data and evaluation inventory
+`public/models/goat_sheep_yolov8n.onnx` is a different, older training artifact and is not the active detector. Historical metrics for it must not be presented as metrics for the previous YOLO11n checkpoint or a future model.
 
-- `ALPASFARM-Goat-Pose/dataset_report.json` records 1,107 goat-only pose images: 884 train, 109 validation, 114 test. It reports annotations, not detector precision/recall/mAP.
-- 4skwhnrscr documentation claims 2,991 goat images and 15,072 boxes, but its checked-in data has no trained weights and the trainer points at a separate `yolo_dataset` path.
-- `test_fixtures/` contains eight unlabeled smoke images: car, cat, cow, dog, door, empty, goat/person, and person. There is no sheep fixture or ground truth, so these cannot produce species precision, recall, or mAP.
-- The included dataset was split by source-image group into 1,685 train, 356 validation, and 372 held-out test images.
-- Held-out metrics for the current export: overall mAP@0.5 0.6855 and mAP@0.5:0.95 0.4570; goat mAP@0.5 0.6549; sheep mAP@0.5 0.7160.
-- The ML-server tests are API smoke tests; the pose inference test uses a pretrained checkpoint rather than a repository-trained checkpoint.
+## Separate sheep activity model
 
-## Findings and implementation boundary
+`sheep_activity_v1.npz` is a five-label sheep activity classifier, not a goat/sheep detector and not an abnormal-gait model. Its held-out accuracy is 54.7% and macro F1 is 0.532. It is not authorized to create a disease or gait diagnosis. The QR-linked movement observations remain a separate track-position screening and always require a verified QR before attaching an alert to a registered animal.
 
-- The old `CAMERA_SCREENING_REPORT.md` documents a retired local health classifier and does not describe the current local species-plus-observation flow.
-- Smoothing exists and the new two-class model has an actual held-out test, but it has not yet been tested on farm-owned images or deployed long enough for temporal stability measurements.
-- The model is trained on a public supplementary dataset, not proof of production farm accuracy. Evaluate with farm-owned goat/sheep images before claiming deployment quality.
+## Current gaps and safeguards
 
-## Guardrails
+- The detector source dataset and per-camera false-positive test set are missing; species retraining stops until a real annotated YOLO train/val/test set and source-group manifest are supplied.
+- The former class-folder preparation tool generated guessed center boxes; it has been replaced with a strict validator that rejects missing/invalid labels, cross-split source-group leakage, and duplicate image content.
+- The candidate trainer writes a versioned private candidate, a test report, an ONNX export/comparison, and benchmark. It never replaces production weights or marks a model production-ready.
+- Admin diagnostics now use a separate authenticated endpoint. Aggregate inference counts/latency are not returned to ordinary farm-user health checks.
+- Production quality is unverified until labeled Tapo C320WS day/night, empty-gate, people/dog/object, multi-animal, partial-occlusion, and animal-crossing footage passes.
 
+See [`ml-server/README.md`](ml-server/README.md) for the complete dataset format, run commands, version selection, and new model setup.

@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getSupabaseServer } from '../_lib/supabaseServer';
 import { applyApiCors } from '../_lib/cors';
+import { authenticateSupabaseRequest } from '../_lib/supabaseAuth';
+import { checkRateLimit } from '../_lib/rateLimit';
 import {
   dispatchSms,
   dispatchEmail,
@@ -22,42 +23,63 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.status(405).json({ error: 'Method not allowed. Use POST.' });
     return;
   }
+  const bodySize = Buffer.byteLength(
+    typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}),
+    'utf8',
+  );
+  if (bodySize > 64 * 1024) {
+    res.status(413).json({ success: false, error: 'Test notification request is too large.' });
+    return;
+  }
 
-  const { userId, channel, recipient } = req.body || {};
+  const auth = await authenticateSupabaseRequest(req.headers.authorization);
+  if (!auth.ok) {
+    res.status(auth.status).json({ success: false, error: auth.error });
+    return;
+  }
+  const rate = checkRateLimit(`notification-test:${auth.user.id}`, 5, 60 * 60_000);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    res.status(429).json({ success: false, error: 'Test notification limit reached. Please try again later.' });
+    return;
+  }
+
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const { userId, channel, recipient } = body;
+  if (userId !== auth.user.id) {
+    res.status(403).json({ success: false, error: 'You may only test notification channels for your own account.' });
+    return;
+  }
 
   if (!channel || (channel !== 'sms' && channel !== 'email')) {
     res.status(400).json({ error: 'Channel must be "sms" or "email".' });
     return;
   }
+  if (recipient !== undefined && typeof recipient !== 'string') {
+    res.status(400).json({ success: false, error: 'Recipient must be a string.' });
+    return;
+  }
+  if (typeof recipient === 'string' && recipient.length > 320) {
+    res.status(400).json({ success: false, error: 'Recipient exceeds the supported length.' });
+    return;
+  }
 
-  const supabase = getSupabaseServer();
-  let targetRecipient = (recipient || '').trim();
-
-  // If no recipient provided, look up user contact info
-  if (!targetRecipient && userId && supabase) {
-    try {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('phone, email')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profile) {
-        if (channel === 'sms' && profile.phone) targetRecipient = profile.phone;
-        if (channel === 'email' && profile.email) targetRecipient = profile.email;
+  const supabase = auth.client;
+  const verifiedEmail = auth.user.email_confirmed_at ? auth.user.email?.trim() || '' : '';
+  const verifiedPhone = auth.user.phone_confirmed_at ? auth.user.phone?.trim() || '' : '';
+  let targetRecipient = channel === 'email' ? verifiedEmail : verifiedPhone;
+  if (recipient?.trim()) {
+    if (channel === 'email' && recipient.trim().toLowerCase() !== verifiedEmail.toLowerCase()) {
+      res.status(403).json({ success: false, error: 'Test messages may only be sent to the verified account email.' });
+      return;
+    }
+    if (channel === 'sms') {
+      const requestedPhone = normalizePhoneNumber(recipient);
+      const accountPhone = normalizePhoneNumber(verifiedPhone);
+      if (!accountPhone.valid || !requestedPhone.valid || requestedPhone.e164 !== accountPhone.e164) {
+        res.status(403).json({ success: false, error: 'Test messages may only be sent to the verified account phone number.' });
+        return;
       }
-
-      if (!targetRecipient) {
-        const { data: userData } = await supabase.auth.admin.getUserById(userId);
-        if (userData?.user) {
-          if (channel === 'email') targetRecipient = userData.user.email || '';
-          if (channel === 'sms') {
-            targetRecipient = userData.user.user_metadata?.phone || '';
-          }
-        }
-      }
-    } catch (lookupErr) {
-      console.warn('[testNotification] Contact lookup error:', lookupErr);
     }
   }
 
@@ -88,7 +110,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const result = await dispatchSms(norm.e164, testMessage);
 
-    if (userId && supabase) {
+    if (supabase) {
       try {
         await supabase.from('notification_deliveries').insert({
           user_id: userId,
@@ -154,7 +176,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       template.text
     );
 
-    if (userId && supabase) {
+    if (supabase) {
       try {
         await supabase.from('notification_deliveries').insert({
           user_id: userId,

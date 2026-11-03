@@ -1,5 +1,5 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Fragment, useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useFarmData } from '../lib/useFarmData';
 import { supabase } from '../lib/supabase';
 import { useToast } from '../components/ui/Toast';
@@ -8,12 +8,11 @@ import { Icons } from '../lib/icons';
 import { Modal, ModalHeader, ModalBody, ModalFooter, ConfirmDialog } from '../components/ui/Modal';
 import { Button } from '../components/ui/Button';
 import { Input, Select, FormField } from '../components/ui/Input';
+import { compressImageFile, streamChat } from '../lib/myai';
 import {
-  calculateGrowth,
   ageLabel,
   formatDate,
   daysUntil,
-  assessBreedingReadiness,
 } from '../lib/analytics';
 import { Line } from 'react-chartjs-2';
 import {
@@ -22,55 +21,116 @@ import {
   QrCode,
   Camera,
   Pencil,
-  Trash2,
+  Archive,
   Plus,
   Heart,
   Scale,
   Syringe,
-  Wheat,
   AlertTriangle,
   Activity,
   Package,
   DollarSign,
   Info,
-  Tag,
   Pill,
-  Download,
-  Printer,
-  HeartPulse,
   Stethoscope,
   ClipboardList,
   LogIn,
   LogOut,
+  Bell,
+  History,
+  RotateCcw,
+  ChevronDown,
+  Sparkles,
 } from 'lucide-react';
-import QRCode from 'qrcode';
-import { buildAnimalQrPayload } from '../lib/animalQr';
-import type { Animal, HealthStatus, Species, Sex, TreatmentStatus, TreatmentUsageType } from '../types';
-import { consumeInventoryStock, isItemExpired } from '../lib/inventoryOperations';
-import { useAnimalScreenings } from '../lib/useCameraScreenings';
+import type { Animal, BreedingBirthEvent, Species, Sex } from '../types';
+import { MortalityRecordModal } from '../components/domain/animals/MortalityRecordModal';
+import { isAnimalActive, isAnimalDeceased } from '../lib/animalLifecycle';
 import {
   MedicationTreatmentModal,
-  HealthScanThumbnail,
-  HealthScanLightboxModal,
-  resolveHealthImage,
-  AnimalHealthTimeline,
   AnimalQRCardModal,
   HealthCaseModal,
-  TreatmentManagementModal,
 } from '../components/domain/health';
 
+type AnimalGateEvent = {
+  id: string;
+  session_id: string;
+  gate_id: string;
+  direction: 'entry' | 'exit';
+  species_detected: string;
+  qr_verified: boolean;
+  eartag_verified?: boolean;
+  eartag_number?: string | null;
+  confidence: number;
+  tracking_id: string | null;
+  movement_observation?: 'normal' | 'slow_approach' | 'prolonged_stop';
+  created_at: string;
+};
+
+type AnimalGateCrossing = {
+  id: string;
+  session_id: string;
+  gate_id: string;
+  tracking_id: string;
+  species_detected: string;
+  direction: 'entry' | 'exit';
+  confidence: number;
+  movement_observation: 'normal' | 'slow_approach' | 'prolonged_stop';
+  created_at: string;
+  animal_id: string | null;
+  qr_verified: boolean;
+  eartag_verified?: boolean;
+  eartag_number?: string | null;
+};
+
+type AnimalGateAlert = {
+  id: string;
+  session_id: string;
+  alert_type: string;
+  message: string;
+  status: 'active' | 'acknowledged' | 'resolved';
+  created_at: string;
+  resolved_at: string | null;
+};
+
+type AnimalActivity = {
+  id: string;
+  actor_name: string | null;
+  module: string;
+  action: string;
+  entity_id: string | null;
+  entity_name: string | null;
+  status: 'success' | 'failure';
+  details: Record<string, unknown>;
+  created_at: string;
+};
+
+type AnimalCameraHealthScreening = {
+  id: string;
+  visible_status: 'healthy' | 'watch' | 'attention' | null;
+  detected_species: string | null;
+  observed_concern: string | null;
+  affected_area: string | null;
+  recommendation: string | null;
+  created_at: string;
+};
+
 // ─── Status helpers ────────────────────────────────────────────────────────────
-const healthBadgeColor = (s: HealthStatus) =>
-  s === 'Healthy' ? '#238B45' : s === 'Monitor' ? '#176B35' : s === 'At Risk' ? '#F59E0B' : '#EF4444';
-
-const healthBadgeBg = (s: HealthStatus) =>
-  s === 'Healthy' ? '#EAF6ED' : s === 'Monitor' ? '#DDF0E2' : s === 'At Risk' ? 'rgba(245,158,11,0.15)' : 'rgba(239,68,68,0.15)';
-
-const vaccBadgeColor = (s: string) =>
-  s === 'Up to Date' ? '#238B45' : s === 'Due Soon' ? '#F59E0B' : s === 'Overdue' ? '#EF4444' : '#78877F';
-
 // ─── Reusable StatRow ──────────────────────────────────────────────────────────
-function StatRow({ label, value, valueStyle }: { label: string; value: React.ReactNode; valueStyle?: React.CSSProperties }) {
+function StatRow({ label, value, valueStyle, variant = 'row' }: {
+  label: string;
+  value: React.ReactNode;
+  valueStyle?: React.CSSProperties;
+  variant?: 'row' | 'tile';
+}) {
+  if (variant === 'tile') {
+    return (
+      <div className="animal-profile-stat-tile">
+        <span className="animal-profile-stat-label">{label}</span>
+        <span className="animal-profile-stat-value" style={valueStyle}>{value}</span>
+      </div>
+    );
+  }
+
   return (
     <div style={{
       display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -86,9 +146,16 @@ function StatRow({ label, value, valueStyle }: { label: string; value: React.Rea
 }
 
 function formatCameraHistoryTime(value: string | null | undefined): string {
-  if (!value) return 'Wala pang tala';
+  if (!value) return '0';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Wala pang tala' : new Intl.DateTimeFormat('fil-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return Number.isNaN(date.getTime()) ? '0' : new Intl.DateTimeFormat('fil-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
+function formatFarmerLastSeen(value: string | null | undefined): string {
+  if (!value) return 'Hindi pa nakikita';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Hindi pa nakikita';
+  return date.toDateString() === new Date().toDateString() ? 'Ngayon' : formatCameraHistoryTime(value);
 }
 
 // ─── Glass Card ───────────────────────────────────────────────────────────────
@@ -155,101 +222,244 @@ function StatusBadge({ label, color, bg }: { label: string; color: string; bg: s
   );
 }
 
+function AnimalProfileRecordSection({ title, count, children }: {
+  title: string;
+  count: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <details style={{
+      border: '1px solid var(--glass-border)',
+      borderRadius: 14,
+      background: 'var(--glass-surface)',
+      boxShadow: 'var(--shadow-sm)',
+      overflow: 'hidden',
+    }}>
+      <summary style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        padding: '14px 16px',
+        cursor: 'pointer',
+        color: 'var(--text)',
+        fontWeight: 800,
+        listStyle: 'none',
+      }}>
+        <span>{title}</span>
+        <span style={{ color: 'var(--text-secondary)', fontSize: 12, fontWeight: 700 }}>{count}</span>
+      </summary>
+      <div style={{ padding: '0 12px 12px' }}>{children}</div>
+    </details>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export function AnimalProfilePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const farmData = useFarmData();
   const { user, profile } = useAuth();
   const toast = useToast();
   const isSuperAdmin = profile?.role === 'super_admin';
 
-  // Farmer-first tab navigation (strictly 7 modules)
-  const [tab, setTab] = useState<'overview' | 'health' | 'breeding' | 'vaccination' | 'inventory' | 'feed' | 'report'>('overview');
-  const [qrOpen, setQrOpen] = useState(false);
+  const requestedTab = new URLSearchParams(location.search).get('tab');
+  const [tab, setTab] = useState<'overview' | 'camera' | 'health' | 'breeding' | 'vaccination' | 'inventory' | 'records' | 'sales' | 'report'>(requestedTab === 'health' ? 'health' : 'overview');
   const [animalQRModalOpen, setAnimalQRModalOpen] = useState(false);
   const [healthCaseModalOpen, setHealthCaseModalOpen] = useState(false);
-  const [treatmentManagementModalOpen, setTreatmentManagementModalOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [administerModalOpen, setAdministerModalOpen] = useState(false);
-  const [scanLightboxUrl, setScanLightboxUrl] = useState<string | null>(null);
-  const [scanLightboxRecord, setScanLightboxRecord] = useState<any>(null);
-  const [cameraHistory, setCameraHistory] = useState<Array<{
-    id: string;
-    direction: 'entry' | 'exit';
-    movement_observation?: 'normal' | 'slow_approach' | 'prolonged_stop';
-    created_at: string;
-  }>>([]);
+  const [mortalityModalOpen, setMortalityModalOpen] = useState(false);
+  const [cameraHistory, setCameraHistory] = useState<AnimalGateEvent[]>([]);
+  const [cameraCrossings, setCameraCrossings] = useState<AnimalGateCrossing[]>([]);
+  const [gateAlerts, setGateAlerts] = useState<AnimalGateAlert[]>([]);
+  const [cameraHealthScreenings, setCameraHealthScreenings] = useState<AnimalCameraHealthScreening[]>([]);
+  const [cameraHealthScreeningsUnavailable, setCameraHealthScreeningsUnavailable] = useState(false);
+  const [profileActivity, setProfileActivity] = useState<AnimalActivity[]>([]);
+  const [breedingBirthEvents, setBreedingBirthEvents] = useState<BreedingBirthEvent[]>([]);
+  const [activeCameraSession, setActiveCameraSession] = useState<{ id: string; gate_id: string; started_at: string } | null>(null);
   const [cameraHistoryState, setCameraHistoryState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [activityHistoryState, setActivityHistoryState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [gateAlertsState, setGateAlertsState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [cameraLastSeen, setCameraLastSeen] = useState<string | null>(null);
+  const [cameraLastQr, setCameraLastQr] = useState<string | null>(null);
+  const [cameraLastEartag, setCameraLastEartag] = useState<string | null>(null);
+  const [showMoreActions, setShowMoreActions] = useState(false);
 
   const [editForm, setEditForm] = useState({
-    tag_id: '', name: '', species: 'Goat' as Species, breed: '', sex: 'Female' as Sex,
-    date_of_birth: '', color_markings: '', weight_kg: '', notes: '',
+    tag_id: '', eartag_number: '', name: '', species: 'Goat' as Species, breed: '', sex: 'Female' as Sex,
+    date_of_birth: '', weight_kg: '', notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
+  const [photoInspection, setPhotoInspection] = useState('');
+  const [photoInspected, setPhotoInspected] = useState(false);
+  const [inspectingPhoto, setInspectingPhoto] = useState(false);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const photoCheckGenerationRef = useRef(0);
+  const photoAnalysisAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => photoAnalysisAbortRef.current?.abort(), []);
 
   const animal = farmData.animals.find((a) => a.id === id);
 
   const animalHealth = useMemo(() => farmData.healthRecords.filter((r) => r.animal_id === id), [farmData.healthRecords, id]);
+  const animalHealthCases = useMemo(() => farmData.healthCases.filter((r) => r.animal_id === id), [farmData.healthCases, id]);
+  const animalTreatments = useMemo(() => farmData.treatmentRecords.filter((r) => r.animal_id === id), [farmData.treatmentRecords, id]);
+  const animalTreatmentUsage = useMemo(() => farmData.inventoryUsage
+    .filter((row) => row.animal_id === id)
+    .map((row) => ({
+      id: `usage-${row.id}`,
+      medicine_name: farmData.inventory.find((item) => item.id === row.inventory_id)?.name || row.notes?.match(/Gamot:\s*([^|]+)/i)?.[1]?.trim() || 'Gamot mula sa imbentaryo',
+      status: row.treatment_status || 'Naibigay',
+      dosage: row.dosage || String(row.quantity_used),
+      unit: row.unit,
+      frequency: row.frequency || '—',
+      route: '—',
+      start_date: row.usage_date,
+      end_date: row.next_due_date || null,
+      administering_person: null,
+      inventory_id: row.inventory_id,
+      case_id: null,
+      treatment_notes: row.notes || row.reason || null,
+    })), [farmData.inventory, farmData.inventoryUsage, id]);
+  const animalHealthAlerts = useMemo(() => farmData.healthAlerts.filter((r) => r.animal_id === id), [farmData.healthAlerts, id]);
+
+  useEffect(() => {
+    if (!animal?.id || !animal.user_id) return;
+    let active = true;
+    void supabase
+      .from('camera_health_screenings')
+      .select('id,visible_status,detected_species,observed_concern,affected_area,recommendation,created_at')
+      .eq('animal_id', animal.id)
+      .eq('user_id', animal.user_id)
+      .order('created_at', { ascending: false })
+      .limit(20)
+      .then(({ data, error }) => {
+        if (!active) return;
+        setCameraHealthScreenings(error ? [] : (data ?? []) as AnimalCameraHealthScreening[]);
+        setCameraHealthScreeningsUnavailable(Boolean(error));
+      });
+    return () => { active = false; };
+  }, [animal?.id, animal?.user_id]);
   const animalWeights = useMemo(() => farmData.weightRecords.filter((r) => r.animal_id === id), [farmData.weightRecords, id]);
-  const animalBreedings = useMemo(() => farmData.breedingRecords.filter((r) => r.animal_id === id), [farmData.breedingRecords, id]);
+  const animalBreedings = useMemo(() => farmData.breedingRecords.filter((r) => r.animal_id === id || r.partner_id === id), [farmData.breedingRecords, id]);
+  const animalNewborns = useMemo(() => farmData.animals.filter((row) => row.mother_animal_id === id), [farmData.animals, id]);
   const animalVaccinations = useMemo(() => farmData.vaccinations.filter((r) => r.animal_id === id), [farmData.vaccinations, id]);
-  const animalFeed = useMemo(() => farmData.feedRecords.filter((r) => r.animal_id === id), [farmData.feedRecords, id]);
   const animalSale = useMemo(() => {
     return (farmData.sales || []).find((s) => s.animal_id === id) ?? null;
   }, [farmData.sales, id]);
-  const isSold = Boolean(animalSale || animal?.status === 'Sold' || animal?.is_sold || animal?.archived);
+  const animalMortalityHistory = useMemo(
+    () => farmData.mortalityRecords.filter((record) => record.animal_id === id).sort((a, b) => b.date_of_death.localeCompare(a.date_of_death)),
+    [farmData.mortalityRecords, id],
+  );
+  const activeMortalityRecord = animalMortalityHistory.find((record) => !record.corrected_at) ?? null;
+  // Sales are the source of truth for sold status. Do not rely on optional legacy animal columns.
+  const isSold = Boolean(animalSale);
+  const isArchived = Boolean(animal?.archived);
+  const isDeceased = Boolean(activeMortalityRecord) || isAnimalDeceased(animal ?? {});
+  const isUnavailable = isSold || isArchived || isDeceased;
 
   useEffect(() => {
-    if (!animal?.id || !user?.id) {
-      setCameraHistory([]);
-      setCameraHistoryState('ready');
+    if (!animal?.id || !animal.user_id) {
+      setBreedingBirthEvents([]);
       return;
     }
-    let cancelled = false;
-    setCameraHistoryState('loading');
-    void supabase.from('gate_events')
-      .select('id,direction,movement_observation,created_at')
-      .eq('animal_id', animal.id)
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-      .limit(10)
-      .then(({ data, error }) => {
-        if (cancelled) return;
-        if (error) {
-          setCameraHistoryState('unavailable');
-          return;
-        }
-        setCameraHistory((data ?? []) as typeof cameraHistory);
-        setCameraHistoryState('ready');
-      });
-    const channel = supabase.channel('animal-camera-history-' + animal.id)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'gate_events', filter: 'animal_id=eq.' + animal.id }, () => {
-        void supabase.from('gate_events')
-          .select('id,direction,movement_observation,created_at')
-          .eq('animal_id', animal.id)
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(10)
-          .then(({ data }) => { if (!cancelled && data) setCameraHistory(data as typeof cameraHistory); });
+    let active = true;
+    const loadBirthEvents = async () => {
+      const { data, error } = await supabase.from('breeding_birth_events').select('*')
+        .eq('mother_id', animal.id).eq('user_id', animal.user_id).order('event_date', { ascending: false });
+      if (active) setBreedingBirthEvents(error ? [] : (data as BreedingBirthEvent[] ?? []));
+    };
+    void loadBirthEvents();
+    const channel = supabase.channel(`animal-birth-events:${animal.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'breeding_birth_events', filter: `mother_id=eq.${animal.id}` }, () => {
+        void loadBirthEvents();
       })
       .subscribe();
     return () => {
-      cancelled = true;
+      active = false;
       void supabase.removeChannel(channel);
     };
-  }, [animal?.id, user?.id]);
+  }, [animal?.id, animal?.user_id]);
 
-  const growth = useMemo(() => calculateGrowth(animalWeights, farmData.settings?.target_weight_kg ?? 40), [animalWeights, farmData.settings]);
-  const breedingAssessment = useMemo(() => {
-    if (!animal || !farmData.settings) return null;
-    const lastMating = animalBreedings.sort((a, b) => new Date(b.mating_date).getTime() - new Date(a.mating_date).getTime())[0] ?? null;
-    return assessBreedingReadiness(animal, farmData.settings, lastMating);
-  }, [animal, animalBreedings, farmData.settings]);
+  const loadAnimalContext = useCallback(async () => {
+    if (!animal?.id || !animal.user_id) {
+      setCameraHistory([]);
+      setCameraCrossings([]);
+      setGateAlerts([]);
+      setProfileActivity([]);
+      setCameraHistoryState('ready');
+      setGateAlertsState('ready');
+      setActivityHistoryState('ready');
+      return;
+    }
+    setCameraHistoryState('loading');
+    setGateAlertsState('loading');
+    setActivityHistoryState('loading');
+    try {
+      const [eventsResult, crossingsResult, alertsResult, activityResult, sessionResult, animalResult] = await Promise.all([
+        supabase.from('gate_events').select('id,session_id,gate_id,direction,species_detected,qr_verified,eartag_verified,eartag_number,confidence,tracking_id,movement_observation,created_at')
+          .eq('animal_id', animal.id).eq('user_id', animal.user_id).order('created_at', { ascending: false }).limit(25),
+        supabase.from('gate_camera_crossings').select('id,session_id,gate_id,tracking_id,species_detected,direction,confidence,movement_observation,created_at,animal_id,qr_verified,eartag_verified,eartag_number')
+          .eq('animal_id', animal.id).eq('user_id', animal.user_id).order('created_at', { ascending: false }).limit(25),
+        supabase.from('gate_alerts').select('id,session_id,alert_type,message,status,created_at,resolved_at')
+          .eq('animal_id', animal.id).eq('user_id', animal.user_id).order('created_at', { ascending: false }).limit(25),
+        supabase.from('activity_logs').select('id,actor_name,module,action,entity_id,entity_name,status,details,created_at')
+          .eq('animal_id', animal.id).eq('farm_user_id', animal.user_id).order('created_at', { ascending: false }).limit(50),
+        supabase.from('gate_sessions').select('id,gate_id,started_at').eq('user_id', animal.user_id).eq('status', 'monitoring')
+          .contains('expected_animal_ids', [animal.id]).order('started_at', { ascending: false }).limit(1).maybeSingle(),
+        supabase.from('animals').select('camera_last_seen_at,camera_last_qr_at,camera_last_eartag_at').eq('id', animal.id).eq('user_id', animal.user_id).maybeSingle(),
+      ]);
 
-  // Keep camera screening hook active in background
-  const { screenings: animalScreenings } = useAnimalScreenings(animal?.id ?? null);
+      setCameraHistory((eventsResult.data ?? []) as AnimalGateEvent[]);
+      setCameraCrossings((crossingsResult.data ?? []) as AnimalGateCrossing[]);
+      setGateAlerts((alertsResult.data ?? []) as AnimalGateAlert[]);
+      setProfileActivity((activityResult.data ?? []) as AnimalActivity[]);
+      setActiveCameraSession(sessionResult.data as { id: string; gate_id: string; started_at: string } | null);
+      setCameraLastSeen((animalResult.data as { camera_last_seen_at?: string | null } | null)?.camera_last_seen_at ?? null);
+      setCameraLastQr((animalResult.data as { camera_last_qr_at?: string | null } | null)?.camera_last_qr_at ?? null);
+      setCameraLastEartag((animalResult.data as { camera_last_eartag_at?: string | null } | null)?.camera_last_eartag_at ?? null);
+      setCameraHistoryState(eventsResult.error || crossingsResult.error || sessionResult.error || animalResult.error ? 'unavailable' : 'ready');
+      setGateAlertsState(alertsResult.error ? 'unavailable' : 'ready');
+      setActivityHistoryState(activityResult.error ? 'unavailable' : 'ready');
+    } catch {
+      setCameraHistory([]);
+      setCameraCrossings([]);
+      setGateAlerts([]);
+      setProfileActivity([]);
+      setActiveCameraSession(null);
+      setCameraLastSeen(null);
+      setCameraLastQr(null);
+      setCameraHistoryState('unavailable');
+      setGateAlertsState('unavailable');
+      setActivityHistoryState('unavailable');
+    }
+  }, [animal?.id, animal?.user_id]);
+
+  useEffect(() => {
+    if (!animal?.id || !user?.id) return;
+    let cancelled = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => { if (!cancelled) void loadAnimalContext(); }, 250);
+    };
+    void loadAnimalContext();
+    const channel = supabase.channel('animal-profile-context-' + animal.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gate_events', filter: 'animal_id=eq.' + animal.id }, refresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gate_camera_crossings', filter: 'animal_id=eq.' + animal.id }, refresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gate_alerts', filter: 'animal_id=eq.' + animal.id }, refresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs', filter: 'animal_id=eq.' + animal.id }, refresh)
+      .subscribe();
+    return () => {
+      cancelled = true;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      void supabase.removeChannel(channel);
+    };
+  }, [animal?.id, user?.id, loadAnimalContext]);
 
   const animalInventoryUsage = useMemo(() => {
     return farmData.inventoryTransactions
@@ -257,119 +467,32 @@ export function AnimalProfilePage() {
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }, [farmData.inventoryTransactions, animal?.id]);
 
-  // ─── Real-Data Driven Health Status ("Kalagayan ng Kambing / Tupa") ───────────────────
-  // Hierarchy:
-  // 1. "Kailangan ng Gamot" - active medication or ongoing clinical treatment
-  // 2. "Kailangan ng Atensyon" - health concern detected or critical/high risk
-  // 3. "Bantayan" - under observation or moderate risk
-  // 4. "Maayos" - healthy with no active concerns
+  // Show only saved notes and treatments; do not turn legacy scanner fields into diagnoses.
   const sortedHealth = useMemo(() => {
-    return [...animalHealth].sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime());
+    return [...animalHealth]
+      .filter((record) => !String(record.reasons ?? '').startsWith('Gamot / Lunas:'))
+      .sort((a, b) => new Date(b.record_date).getTime() - new Date(a.record_date).getTime());
   }, [animalHealth]);
 
   const latestHealthRecord = sortedHealth[0] ?? null;
+  const sortedTreatments = useMemo(
+    () => [...animalTreatments, ...animalTreatmentUsage].sort((a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime()),
+    [animalTreatments, animalTreatmentUsage],
+  );
+  const activeTreatment = sortedTreatments.find((treatment) => /ongoing|kasalukuyang ginagamot|kailangan ng gamot|bantayan/i.test(treatment.status)) ?? null;
+  const nextTreatment = sortedTreatments.find((treatment) => /scheduled|nakatakda/i.test(treatment.status)) ?? null;
 
   const activeMedicine = useMemo(() => {
-    const activeTx = animalInventoryUsage.find((tx) =>
-      tx.reason?.includes('Kasalukuyang Ginagamot') ||
-      tx.reason?.includes('Kailangan ng Gamot') ||
-      tx.notes?.includes('Katayuan: Kasalukuyang Ginagamot') ||
-      tx.notes?.includes('Katayuan: Kailangan ng Gamot')
-    );
-    if (activeTx) {
-      const match = activeTx.notes?.match(/Gamot:\s*([^|]+)/);
-      const dosageMatch = activeTx.notes?.match(/Dosis:\s*([^|]+)/);
-      const freqMatch = activeTx.notes?.match(/Dalas:\s*([^|]+)/);
-      return {
-        name: match ? match[1].trim() : activeTx.reason || 'Gamot',
-        dosage: dosageMatch ? dosageMatch[1].trim() : `${activeTx.quantity} ${activeTx.unit}`,
-        frequency: freqMatch ? freqMatch[1].trim() : 'Araw-araw',
-        status: 'Kasalukuyang Ginagamot',
-      };
-    }
-    if (latestHealthRecord && latestHealthRecord.reasons?.includes('Gamot')) {
-      return {
-        name: latestHealthRecord.reasons.replace('Gamot / Lunas:', '').trim(),
-        dosage: 'Ayon sa reseta',
-        frequency: 'Araw-araw',
-        status: 'Kasalukuyang Ginagamot',
-      };
-    }
-    return null;
-  }, [animalInventoryUsage, latestHealthRecord]);
-
-  const farmerStatus = useMemo(() => {
-    const isUnderTreatment = Boolean(activeMedicine) ||
-      animal?.health_status === 'Critical' ||
-      (latestHealthRecord?.reasons?.includes('Kasalukuyang Ginagamot') ?? false) ||
-      (latestHealthRecord?.reasons?.includes('Kailangan ng Gamot') ?? false);
-
-    if (isUnderTreatment) {
-      return {
-        label: 'Kailangan ng Gamot' as const,
-        color: '#DC2626',
-        bg: 'rgba(220, 38, 38, 0.12)',
-        borderColor: '#DC2626',
-        description: 'Kasalukuyang may gamot o lunas na ibinibigay sa alaga.',
-        Icon: Pill,
-      };
-    }
-
-    const hasDetectedConditions = Boolean(latestHealthRecord && (latestHealthRecord as any).detected_conditions);
-    const hasHealthConcern = animal?.health_status === 'At Risk' ||
-      latestHealthRecord?.risk_level === 'High' ||
-      (latestHealthRecord?.risk_score ?? 0) >= 50 ||
-      hasDetectedConditions;
-
-    if (hasHealthConcern) {
-      return {
-        label: 'Kailangan ng Atensyon' as const,
-        color: '#EA580C',
-        bg: 'rgba(234, 88, 12, 0.12)',
-        borderColor: '#EA580C',
-        description: 'May napansing kondisyon na nangangailangan ng atensyon o obserbasyon.',
-        Icon: AlertTriangle,
-      };
-    }
-
-    const isObserving = animal?.health_status === 'Monitor' ||
-      latestHealthRecord?.risk_level === 'Moderate' ||
-      (latestHealthRecord?.risk_score ?? 0) >= 25;
-
-    if (isObserving) {
-      return {
-        label: 'Bantayan' as const,
-        color: '#D97706',
-        bg: 'rgba(217, 119, 6, 0.12)',
-        borderColor: '#D97706',
-        description: 'Nasa ilalim ng masusing pagmamasid ang alaga.',
-        Icon: Activity,
-      };
-    }
-
+    if (!activeTreatment) return null;
     return {
-      label: 'Maayos' as const,
-      color: '#16A34A',
-      bg: 'rgba(22, 163, 74, 0.12)',
-      borderColor: '#16A34A',
-      description: 'Walang nakitang kailangang aksyunan sa pinakahuling check.',
-      Icon: CheckCircle2,
+      name: activeTreatment.medicine_name,
+      dosage: `${activeTreatment.dosage} ${activeTreatment.unit}`.trim(),
+      frequency: activeTreatment.frequency,
+      status: activeTreatment.status,
     };
-  }, [animal?.health_status, activeMedicine, latestHealthRecord]);
+  }, [activeTreatment]);
 
-  // Latest check date
-  const hulingCheckDate = useMemo(() => {
-    const dates: Date[] = [];
-    if (latestHealthRecord?.record_date) {
-      dates.push(new Date(latestHealthRecord.record_date));
-    }
-    if (animalScreenings[0]?.created_at) {
-      dates.push(new Date(animalScreenings[0].created_at));
-    }
-    if (dates.length === 0) return 'Wala pang check';
-    dates.sort((a, b) => b.getTime() - a.getTime());
-    return formatDate(dates[0].toISOString());
-  }, [latestHealthRecord, animalScreenings]);
+  const hulingCheckDate = latestHealthRecord ? formatDate(latestHealthRecord.record_date) : '0';
 
   // Latest weight (preserving weight records without separate tab)
   const latestWeight = useMemo(() => {
@@ -382,15 +505,9 @@ export function AnimalProfilePage() {
 
   // Observations
   const latestObservations = useMemo(() => {
-    if (latestHealthRecord) {
-      const obs = (latestHealthRecord as any).detected_conditions || latestHealthRecord.reasons || latestHealthRecord.notes;
-      if (obs && !obs.includes('Gamot / Lunas:')) return obs;
-    }
-    if (animalScreenings[0]?.notes) {
-      return animalScreenings[0].notes;
-    }
-    return 'Walang naitalang karamdaman';
-  }, [latestHealthRecord, animalScreenings]);
+    if (!latestHealthRecord) return 'Wala pang health observation.';
+    return latestHealthRecord.notes?.trim() || 'May nakaraang tala pero walang note na nailagay.';
+  }, [latestHealthRecord]);
 
   // Reminders
   const activeReminders = useMemo(() => {
@@ -405,15 +522,26 @@ export function AnimalProfilePage() {
     if (activeMedicine) {
       list.push(`Gamot: ${activeMedicine.name} (${activeMedicine.dosage}) — ${activeMedicine.frequency}`);
     }
+    if (nextTreatment) list.push(`Nakatakdang treatment: ${nextTreatment.medicine_name} sa ${formatDate(nextTreatment.start_date)}`);
     return list;
-  }, [animal, activeMedicine]);
+  }, [animal, activeMedicine, nextTreatment]);
+
+  const latestCameraEvent = cameraHistory[0] ?? null;
+  const latestQrEvent = cameraHistory.find((event) => event.qr_verified) ?? null;
+  const latestEartagEvent = cameraHistory.find((event) => event.eartag_verified) ?? null;
+  const cameraLastSeenAt = [cameraLastSeen, latestCameraEvent?.created_at].filter((value): value is string => Boolean(value))
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+  const cameraLastQrAt = [cameraLastQr, latestQrEvent?.created_at].filter((value): value is string => Boolean(value))
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+  const cameraLastEartagAt = [cameraLastEartag, latestEartagEvent?.created_at].filter((value): value is string => Boolean(value))
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
 
   useEffect(() => {
     if (animal) {
       setEditForm({
-        tag_id: animal.tag_id, name: animal.name, species: animal.species,
+        tag_id: animal.tag_id, eartag_number: animal.eartag_number == null ? '' : String(animal.eartag_number), name: animal.name, species: animal.species,
         breed: animal.breed ?? '', sex: animal.sex,
-        date_of_birth: animal.date_of_birth ?? '', color_markings: animal.color_markings ?? '',
+        date_of_birth: animal.date_of_birth ?? '',
         weight_kg: animal.weight_kg ? String(animal.weight_kg) : '', notes: animal.notes ?? '',
       });
     }
@@ -421,6 +549,18 @@ export function AnimalProfilePage() {
 
   if (farmData.loading) {
     return <div className="loading-center"><div className="spinner" /></div>;
+  }
+
+  if (farmData.loadError) {
+    return (
+      <div className="empty-state" role="alert">
+        <h4>May problema sa pagkuha ng animal records.</h4>
+        <p>{farmData.loadError}</p>
+        <button className="btn btn-primary" style={{ marginTop: 16 }} onClick={() => void farmData.refresh()}>
+          Subukan muli
+        </button>
+      </div>
+    );
   }
 
   const isUnauthorized = Boolean(animal && user && !isSuperAdmin && animal.user_id !== user.id);
@@ -440,30 +580,155 @@ export function AnimalProfilePage() {
   const isSheep = animal.species === 'Sheep';
   const speciesLabel = isSheep ? 'Tupa' : 'Kambing';
 
+  const closeEdit = () => {
+    photoCheckGenerationRef.current += 1;
+    photoAnalysisAbortRef.current?.abort();
+    photoAnalysisAbortRef.current = null;
+    setEditOpen(false);
+    setProfilePhoto(null);
+    setPhotoInspection('');
+    setPhotoInspected(false);
+    setInspectingPhoto(false);
+    setProcessingPhoto(false);
+  };
+
+  const handleProfilePhotoChange = async (file?: File) => {
+    const photoGeneration = ++photoCheckGenerationRef.current;
+    photoAnalysisAbortRef.current?.abort();
+    photoAnalysisAbortRef.current = null;
+    setProfilePhoto(null);
+    setPhotoInspection('');
+    setPhotoInspected(false);
+    setInspectingPhoto(false);
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast('Pumili ng JPG, PNG, o WebP na larawan.', 'error');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast('Hanggang 10 MB lamang ang maaaring larawan.', 'error');
+      return;
+    }
+    try {
+      setProcessingPhoto(true);
+      const compressedPhoto = await compressImageFile(file, 1200, 0.85);
+      if (photoCheckGenerationRef.current === photoGeneration) setProfilePhoto(compressedPhoto);
+    } catch (error) {
+      if (photoCheckGenerationRef.current === photoGeneration) {
+        toast(error instanceof Error ? `Hindi mabuksan ang larawan: ${error.message}` : 'Hindi mabuksan ang larawan.', 'error');
+      }
+    } finally {
+      if (photoCheckGenerationRef.current === photoGeneration) setProcessingPhoto(false);
+    }
+  };
+
+  const inspectProfilePhoto = async () => {
+    if (!profilePhoto || inspectingPhoto || processingPhoto) return;
+    const checkGeneration = ++photoCheckGenerationRef.current;
+    const controller = new AbortController();
+    photoAnalysisAbortRef.current = controller;
+    setInspectingPhoto(true);
+    setPhotoInspected(false);
+    setPhotoInspection('');
+    let response = '';
+    try {
+      for await (const _ of streamChat([{
+        role: 'user',
+        content: `Suriin ang larawang ito para sa profile ng ${editForm.species === 'Sheep' ? 'tupa' : 'kambing'} na si ${editForm.name || animal.name}. Ilarawan lamang ang nakikitang hitsura, kondisyon ng balahibo/balat, tindig, at kung malinaw at angkop ang larawan. Sabihin kung hindi makita nang maayos ang hayop o mukhang ibang species. Huwag magbigay ng diagnosis o maghinuha ng sakit; banggitin na visual observation lamang ito at kailangang kumpirmahin ng tao/beterinaryo.`,
+        image: profilePhoto,
+      }], (token) => {
+        response += token;
+        if (photoCheckGenerationRef.current === checkGeneration) setPhotoInspection(response);
+      }, controller.signal)) { /* consume streamed tokens */ }
+      if (photoCheckGenerationRef.current !== checkGeneration) return;
+      if (!response.trim()) throw new Error('Walang natanggap na pagsusuri mula sa AI.');
+      setPhotoInspected(true);
+    } catch (error) {
+      if (photoCheckGenerationRef.current !== checkGeneration) return;
+      setPhotoInspected(false);
+      toast(error instanceof Error ? `Hindi masuri ang larawan: ${error.message}` : 'Hindi masuri ang larawan. Subukan muli.', 'error');
+    } finally {
+      if (photoCheckGenerationRef.current === checkGeneration) {
+        photoAnalysisAbortRef.current = null;
+        setInspectingPhoto(false);
+      }
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!animal || !user) return;
+    if (profilePhoto && !photoInspected) {
+      toast('Suriin muna ang bagong larawan gamit ang AI bago ito i-save.', 'error');
+      return;
+    }
+    const rawEartag = editForm.eartag_number.trim();
+    if (rawEartag && !/^[0-9]{1,6}$/.test(rawEartag)) {
+      toast('Numero ng eartag ay dapat 1 hanggang 6 na numero.', 'error');
+      return;
+    }
+    const eartagNumber = rawEartag ? Number(rawEartag) : null;
+    if (eartagNumber !== null && eartagNumber <= 0) {
+      toast('Numero ng eartag ay dapat higit sa zero.', 'error');
+      return;
+    }
+    const duplicateEartag = eartagNumber !== null && farmData.animals.some((candidate) =>
+      candidate.id !== animal.id && candidate.user_id === animal.user_id && isAnimalActive(candidate) &&
+      Number(candidate.eartag_number) === eartagNumber,
+    );
+    if (duplicateEartag) {
+      toast('May aktibong alaga na sa bukid na gumagamit ng numerong ito.', 'error');
+      return;
+    }
     setSaving(true);
+    let uploadedPhotoPath: string | null = null;
     try {
+      let photoUrl = animal.photo_url;
+      if (profilePhoto) {
+        if (animal.user_id !== user.id) {
+          throw new Error('Ang may-ari lamang ng hayop ang maaaring magpalit ng profile photo.');
+        }
+        uploadedPhotoPath = `${user.id}/${animal.id}/${crypto.randomUUID()}.jpg`;
+        const { error: uploadError } = await supabase.storage
+          .from('animal-profile-photos')
+          .upload(uploadedPhotoPath, await (await fetch(profilePhoto)).blob(), {
+            contentType: 'image/jpeg',
+            cacheControl: '0',
+            upsert: true,
+          });
+        if (uploadError) throw uploadError;
+        const { data: publicPhoto } = supabase.storage.from('animal-profile-photos').getPublicUrl(uploadedPhotoPath);
+        photoUrl = `${publicPhoto.publicUrl}?v=${Date.now()}`;
+      }
       let query = supabase.from('animals').update({
-        tag_id: editForm.tag_id.trim(), name: editForm.name.trim(),
+        tag_id: editForm.tag_id.trim(), eartag_number: eartagNumber, name: editForm.name.trim(),
         species: editForm.species, breed: editForm.breed.trim() || null, sex: editForm.sex,
         date_of_birth: editForm.date_of_birth || null,
-        color_markings: editForm.color_markings.trim() || null,
         weight_kg: editForm.weight_kg !== '' && editForm.weight_kg !== null && Number(editForm.weight_kg) > 0 ? Number(editForm.weight_kg) : null,
         notes: editForm.notes.trim() || null,
+        ...(profilePhoto ? { photo_url: photoUrl } : {}),
       }).eq('id', animal.id);
 
       if (!isSuperAdmin) {
         query = query.eq('user_id', user.id);
       }
 
-      const { error } = await query;
+      const { data, error } = await query.select('id').maybeSingle();
       if (error) throw error;
+      if (!data) throw new Error('Walang record na nabago.');
       toast(`Matagumpay na na-update ang impormasyon ng ${speciesLabel.toLowerCase()}.`, 'success');
-      setEditOpen(false);
-      farmData.refresh();
-    } catch {
-      toast('Hindi mai-save ang mga pagbabago. Pakisubukan muli.', 'error');
+      closeEdit();
+      await farmData.refresh();
+    } catch (error) {
+      if (uploadedPhotoPath) {
+        const { error: cleanupError } = await supabase.storage.from('animal-profile-photos').remove([uploadedPhotoPath]);
+        if (cleanupError) console.error('[animal-profile] Failed to clean up an unsaved profile photo:', cleanupError.message);
+      }
+      const message = error instanceof Error && /duplicate key|idx_animals_user_eartag_number_unique_active|unique constraint/i.test(error.message)
+        ? 'May aktibong alaga na sa bukid na gumagamit ng numerong ito.'
+        : error instanceof Error
+          ? `Hindi mai-save ang mga pagbabago: ${error.message}`
+          : 'Hindi mai-save ang mga pagbabago. Pakisubukan muli.';
+      toast(message, 'error');
     } finally {
       setSaving(false);
     }
@@ -472,58 +737,79 @@ export function AnimalProfilePage() {
   const handleDelete = async () => {
     if (!animal || !user) return;
     try {
-      let query = supabase.from('animals').delete().eq('id', animal.id);
+      let query = supabase.from('animals').update({
+        archived: true,
+        archived_at: new Date().toISOString(),
+        archived_by: user.id,
+      }).eq('id', animal.id);
       if (!isSuperAdmin) {
         query = query.eq('user_id', user.id);
       }
-      const { error } = await query;
+      const { data, error } = await query.select('id').maybeSingle();
       if (error) throw error;
-      toast(`Matagumpay na nabura ang ${speciesLabel.toLowerCase()}.`, 'success');
+      if (!data) throw new Error('Hindi nahanap ang active animal record.');
+      await farmData.refresh();
+      toast(`Na-archive ang ${speciesLabel.toLowerCase()}. Maaari itong ibalik sa Archived Records.`, 'success');
       navigate('/animals');
     } catch {
-      toast(`Hindi mabura ang ${speciesLabel.toLowerCase()}. Pakisubukan muli.`, 'error');
+      toast(`Hindi ma-archive ang ${speciesLabel.toLowerCase()}. Pakisubukan muli.`, 'error');
     }
   };
 
-  const downloadQR = async () => {
-    const url = buildAnimalQrPayload(animal);
-    const dataUrl = await QRCode.toDataURL(url, { width: 512, margin: 2, color: { dark: '#000000', light: '#FFFFFF' } });
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = `qr-${animal.tag_id}.png`;
-    link.click();
-    toast('Na-download ang QR code.', 'success');
+  const handleRestore = async () => {
+    if (!animal || !user || isSold) return;
+    try {
+      let query = supabase.from('animals').update({
+        archived: false,
+        archived_at: null,
+        archived_by: null,
+        archive_reason: null,
+      }).eq('id', animal.id).eq('archived', true);
+      if (!isSuperAdmin) query = query.eq('user_id', user.id);
+      const { data, error } = await query.select('id').maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('Hindi naibalik ang record.');
+      await farmData.refresh();
+      toast(`Naibalik si ${animal.name} sa active herd.`, 'success');
+    } catch {
+      toast('Hindi maibalik ang alaga. Pakisubukan muli.', 'error');
+    }
   };
 
-  const printQR = () => {
-    const url = buildAnimalQrPayload(animal);
-    const win = window.open('', '_blank');
-    if (!win) return;
-    QRCode.toDataURL(url, { width: 400, margin: 2, color: { dark: '#000000', light: '#FFFFFF' } }).then((dataUrl) => {
-      win.document.write(`<!DOCTYPE html><html><head><title>QR — ${animal.name}</title><style>
-        *{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
-        .card{border:2px solid #000;border-radius:16px;padding:28px 24px;max-width:300px;width:100%;text-align:center}
-        .brand{font-size:16px;font-weight:900;color:#238B45;margin-bottom:4px;display:flex;align-items:center;justify-content:center;gap:6px}
-        img{width:220px;height:220px;margin:14px auto;display:block;border-radius:8px}
-        .name{font-size:22px;font-weight:900;color:#1F2937;margin:8px 0 4px}
-        .tag{font-size:13px;color:#6B7280;margin-bottom:3px}
-        .meta{font-size:12px;color:#9CA3AF;margin-bottom:14px}
-        .hint{font-size:11px;color:#9CA3AF;border-top:1px solid #E5E7EB;padding-top:12px;margin-top:4px;line-height:1.5}
-        @media print{body{padding:0}.card{border-color:#000;page-break-inside:avoid}}
-      </style></head><body>
-        <div class="card">
-          <div class="brand">AlpasFarm</div>
-          <img src="${dataUrl}" alt="QR Code" />
-          <div class="name">${animal.name}</div>
-          <div class="tag">${animal.tag_id}</div>
-          <div class="meta">${animal.species === 'Goat' ? 'Kambing' : 'Tupa'}${animal.breed ? ` · ${animal.breed}` : ''} · ${animal.sex === 'Female' ? 'Babae' : 'Lalaki'}</div>
-          <div class="hint">I-scan ang eartag QR sa Camera Monitoring para makumpirma ang pagdaan ng hayop.</div>
-        </div>
-      </body></html>`);
-      win.document.close();
-      setTimeout(() => win.print(), 300);
-    });
+  const openAnimalCamera = (intent: 'monitor' | 'scan-qr') => {
+    navigate('/livestock-monitoring', { state: { animalId: animal.id, cameraIntent: intent } });
+  };
+
+  const askAssistantAboutAnimal = () => {
+    const recordList = (label: string, rows: string[]) => `${label}: ${rows.length ? rows.join(' || ') : 'Wala sa available na profile records.'}`;
+    const profileContext = [
+      `Exact animal internal ID: ${animal.id}; eartag number: ${animal.eartag_number ?? 'not recorded'}; animal tag: ${animal.tag_id}; name: ${animal.name}; species: ${animal.species}; breed: ${animal.breed || 'not recorded'}; sex: ${animal.sex}; birth date: ${animal.date_of_birth || 'not recorded'}; record status: ${isSold ? 'sold' : isArchived ? 'archived' : 'active'}; archived: ${Boolean(animal.archived)}; sold: ${isSold}.`,
+      `Latest saved weight: ${latestWeight ? `${latestWeight} kg` : 'not recorded'}. Last seen: ${cameraLastSeenAt || 'not recorded'}. Last eartag OCR: ${cameraLastEartagAt || 'not recorded'}. Legacy QR scan: ${cameraLastQrAt || 'not recorded'}.`,
+      `Camera history query: ${cameraHistoryState}. ${cameraHistory.slice(0, 12).map((event) => `${event.created_at} | ${event.direction} | ${event.eartag_verified ? `eartag ${event.eartag_number} verified` : event.qr_verified ? 'legacy QR verified' : 'not identified'} | gate ${event.gate_id} | session ${event.session_id} | ${event.movement_observation || 'no movement note'}`).join(' || ') || 'No event currently available.'}`,
+      `Movement crossings query: ${cameraHistoryState}. ${cameraCrossings.slice(0, 12).map((event) => `${event.created_at} | ${event.direction} | ${event.eartag_verified ? `eartag ${event.eartag_number} verified` : event.qr_verified ? 'legacy QR verified' : 'not identified'} | ${event.movement_observation} | gate ${event.gate_id} | session ${event.session_id}`).join(' || ') || 'No crossing currently available.'}`,
+      `Gate alert history: ${gateAlertsState}. ${gateAlerts.slice(0, 8).map((alert) => `${alert.created_at} | ${alert.alert_type} | ${alert.status} | ${alert.message}`).join(' || ') || 'No gate alert currently available.'}`,
+      recordList('Farmer observation notes', sortedHealth.slice(0, 10).map((row) => `${row.record_date} | ${row.notes || 'legacy record; no note available'}`)),
+      recordList('Health cases', animalHealthCases.slice(0, 10).map((row) => `${row.date_reported} | ${row.suspected_condition} | ${row.case_status}`)),
+      recordList('Treatments and medicine usage', sortedTreatments.slice(0, 10).map((row) => `${row.medicine_name} | ${row.status} | ${row.dosage} ${row.unit} | ${row.frequency} | ${row.start_date}–${row.end_date || 'no end date'}`)),
+      recordList('Vaccinations', animalVaccinations.slice(0, 10).map((row) => `${row.date_given} | ${row.vaccine_name} | next due ${row.next_due_date || 'not recorded'}`)),
+      recordList('Breeding records', animalBreedings.slice(0, 10).map((row) => `${row.mating_date} | ${row.status} | expected ${row.expected_kidding_date || 'not recorded'} | partner ID ${row.animal_id === animal.id ? row.partner_id || 'not recorded' : row.animal_id}`)),
+      recordList('Weight records', animalWeights.slice(0, 10).map((row) => `${row.record_date} | ${row.weight_kg} kg`)),
+      recordList('Inventory use linked to this animal', animalInventoryUsage.slice(0, 10).map((row) => `${row.created_at} | ${row.reason} | ${row.quantity} ${row.unit}`)),
+      recordList('Sale record', animalSale ? [`${animalSale.sale_date} | ${animalSale.sold_weight} kg | ${animalSale.selling_price} | received ${animalSale.amount_received} | ${animalSale.payment_status}`] : []),
+      `Activity history query: ${activityHistoryState}. ${profileActivity.slice(0, 12).map((row) => `${row.created_at} | ${row.action} | ${row.module} | ${row.status}`).join(' || ') || 'No activity currently available.'}`,
+      `Active monitoring session for this animal: ${activeCameraSession ? `${activeCameraSession.id} | gate ${activeCameraSession.gate_id} | started ${activeCameraSession.started_at}` : 'none currently found'}.`,
+      'Use only these records for this animal. A blank or unavailable section means the record is unavailable or not saved; do not infer a diagnosis, QR scan, movement, or history.',
+    ].join('\n');
+    window.dispatchEvent(new CustomEvent('alpas:consult-vet-ai', {
+      detail: {
+        prompt: `Gamitin lamang ang aktuwal na records para sa ${animal.name} (${animal.tag_id}, internal ID ${animal.id}). I-summarize ang latest gate/QR activity, kalusugan/treatment, alerts at sale status. Tukuyin kung may kulang na tala; huwag manghula o mag-diagnose.`,
+        profileContext,
+      },
+    }));
+  };
+
+  const openAnimalModule = (path: string, action = 'add') => {
+    navigate(`${path}?action=${action}&animalId=${encodeURIComponent(animal.id)}`);
   };
 
   // Weight chart for the Ulat / Reports tab
@@ -540,18 +826,14 @@ export function AnimalProfilePage() {
     }],
   };
 
-  // Farmer-first navigation modules
+  // Keep the animal profile focused; group secondary history inside Records.
   const tabs = [
-    { key: 'overview', label: `Buod ng ${speciesLabel}` },
-    { key: 'health', label: 'Kalusugan' },
-    { key: 'breeding', label: 'Breeding' },
-    { key: 'vaccination', label: 'Mga Bakuna' },
-    { key: 'inventory', label: 'Mga Gamot at Gamit' },
-    { key: 'feed', label: 'Pakain' },
-    { key: 'report', label: 'Ulat' },
+    { key: 'overview', label: 'Overview' },
+    { key: 'camera', label: 'Camera' },
+    { key: 'health', label: 'Health' },
+    { key: 'records', label: 'Records' },
   ] as const;
 
-  const StatusIcon = farmerStatus.Icon;
 
   return (
     <>
@@ -580,7 +862,7 @@ export function AnimalProfilePage() {
           <ArrowLeft size={15} /> Bumalik sa Kambing at Tupa
         </button>
 
-        {/* ── Animal Header (Identity + Farmer Health Status) ── */}
+        {/* ── Animal Header (Identity + Record Status) ── */}
         <div style={{
           background: 'var(--glass-surface)',
           backdropFilter: 'var(--glass-blur)',
@@ -591,7 +873,8 @@ export function AnimalProfilePage() {
           padding: 'clamp(18px, 3vw, 28px)',
           marginBottom: 16,
           position: 'relative' as const,
-          overflow: 'hidden',
+          overflow: showMoreActions ? 'visible' : 'hidden',
+          zIndex: showMoreActions ? 40 : undefined,
         }}>
           {/* Specular top line */}
           <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 1, background: 'var(--glass-border-specular)' }} />
@@ -600,19 +883,27 @@ export function AnimalProfilePage() {
             display: 'flex', alignItems: 'flex-start', gap: 'clamp(14px,2.5vw,24px)',
             flexWrap: 'wrap' as const, width: '100%', minWidth: 0,
           }}>
-            {/* Avatar */}
-            <div style={{
-              width: 'clamp(56px,8vw,72px)', height: 'clamp(56px,8vw,72px)',
-              borderRadius: 'var(--radius)',
-              background: 'linear-gradient(135deg, #238B45, #176B35)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 'clamp(22px,4vw,28px)', fontWeight: 900, color: '#fff',
-              boxShadow: '0 8px 24px rgba(35,139,69,0.35)',
-              flexShrink: 0, border: '1px solid rgba(255,255,255,0.25)',
-              letterSpacing: '-1px',
-            }}>
-              {animal.name[0]?.toUpperCase()}
-            </div>
+            {/* Animal photo, falling back to an initial only when no photo is saved */}
+            {animal.photo_url ? (
+              <img
+                src={animal.photo_url}
+                alt={`${animal.name} (${animal.tag_id})`}
+                style={{ width: 'clamp(64px,10vw,96px)', height: 'clamp(64px,10vw,96px)', borderRadius: 16, objectFit: 'cover', flexShrink: 0, border: '1px solid var(--border)', background: 'var(--surface)' }}
+                onError={(event) => { event.currentTarget.style.display = 'none'; }}
+              />
+            ) : (
+              <div style={{
+                width: 'clamp(64px,10vw,96px)', height: 'clamp(64px,10vw,96px)',
+                borderRadius: 16,
+                background: 'linear-gradient(135deg, #238B45, #176B35)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 'clamp(22px,4vw,28px)', fontWeight: 900, color: '#fff',
+                boxShadow: '0 8px 24px rgba(35,139,69,0.25)',
+                flexShrink: 0, border: '1px solid rgba(255,255,255,0.25)', letterSpacing: '-1px',
+              }}>
+                {animal.name[0]?.toUpperCase()}
+              </div>
+            )}
 
             {/* Info block */}
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -624,23 +915,18 @@ export function AnimalProfilePage() {
                 {animal.name}
               </h1>
               <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600, marginBottom: 8, display: 'flex', flexWrap: 'wrap' as const, gap: '4px 8px', alignItems: 'center' }}>
-                <span style={{ color: 'var(--color-primary, #238B45)', fontWeight: 700 }}>{animal.tag_id}</span>
+                <span style={{ color: 'var(--color-primary, #238B45)', fontWeight: 700 }}>Eartag {animal.eartag_number ?? '—'}</span>
                 <span style={{ opacity: 0.4 }}>•</span>
                 <span>{animal.species === 'Goat' ? 'Kambing' : 'Tupa'}</span>
                 <span style={{ opacity: 0.4 }}>•</span>
                 <span>{animal.sex === 'Female' ? 'Babae' : 'Lalaki'}</span>
                 <span style={{ opacity: 0.4 }}>•</span>
                 <span>{ageLabel(animal.date_of_birth)}</span>
-                {animal.breed && <><span style={{ opacity: 0.4 }}>•</span><span>{animal.breed}</span></>}
               </div>
 
               {/* Status + actions row */}
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' as const, gap: 10, marginTop: 4 }}>
-                <StatusBadge
-                  label={farmerStatus.label}
-                  color={farmerStatus.color}
-                  bg={farmerStatus.bg}
-                />
+                {!isUnavailable && <StatusBadge label="Aktibo" color="#176B35" bg="rgba(35,139,69,0.12)" />}
                 {isSold && (
                   <span style={{
                     display: 'inline-flex',
@@ -657,31 +943,56 @@ export function AnimalProfilePage() {
                     <CheckCircle2 size={14} /> Nabenta
                   </span>
                 )}
-                {/* Action buttons — strictly farmer-facing labels */}
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
-                  <ActionBtn icon={<QrCode size={14} />} label="QR" onClick={() => setAnimalQRModalOpen(true)} variant="neutral" />
-                  {!isSold && (
-                    <ActionBtn icon={<Camera size={14} />} label="Camera Monitoring" onClick={() => navigate('/livestock-monitoring')} variant="green" />
-                  )}
-                  {!isSold && (
-                    <ActionBtn icon={<Pencil size={14} />} label="I-edit" onClick={() => setEditOpen(true)} variant="neutral" />
-                  )}
-                  <ActionBtn icon={<Trash2 size={14} />} label="Burahin" onClick={() => setConfirmDelete(true)} variant="red" />
+                {isDeceased && !isSold && <StatusBadge label="NAMATAY NA" color="#9f2d25" bg="rgba(220, 38, 38, .10)" />}
+                {isArchived && !isSold && <span style={{ padding: '4px 12px', borderRadius: 9999, background: '#F1F5F9', color: '#475569', fontSize: 12, fontWeight: 700 }}>Naka-archive</span>}
+                <div className="animal-profile-main-actions">
+                  {!isUnavailable && <ActionBtn icon={<Pencil size={14} />} label="I-edit" onClick={() => setEditOpen(true)} variant="neutral" />}
+                  {!isUnavailable && <ActionBtn icon={<Pill size={14} />} label="Mag-record ng gamutan" onClick={() => setAdministerModalOpen(true)} variant="neutral" />}
+                  <div className="animal-profile-more-actions" style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreActions((open) => !open)}
+                      aria-expanded={showMoreActions}
+                      aria-haspopup="menu"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        background: showMoreActions ? 'rgba(35, 139, 69, 0.12)' : 'var(--surface)',
+                        color: 'var(--text)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 999,
+                        padding: '8px 12px',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        boxShadow: '0 8px 20px rgba(15, 23, 42, 0.08)',
+                        transition: 'all 0.2s ease',
+                      }}
+                    >
+                      <span>Iba pang aksyon</span>
+                      <ChevronDown size={14} style={{ transform: showMoreActions ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s ease' }} />
+                    </button>
+                    {showMoreActions && (
+                      <div className="animal-profile-more-actions-menu" role="menu" aria-label="Iba pang aksyon">
+                        {!isArchived && <ActionBtn icon={<QrCode size={14} />} label="QR code" onClick={() => { setAnimalQRModalOpen(true); setShowMoreActions(false); }} variant="neutral" />}
+                        {!isUnavailable && <ActionBtn icon={<Archive size={14} />} label="I-archive" onClick={() => { setConfirmDelete(true); setShowMoreActions(false); }} variant="neutral" />}
+                        {isAnimalActive(animal) && animal.user_id === user?.id && <ActionBtn icon={<AlertTriangle size={14} />} label="I-record bilang Namatay" onClick={() => { setMortalityModalOpen(true); setShowMoreActions(false); }} variant="neutral" />}
+                        {isArchived && !isSold && <ActionBtn icon={<RotateCcw size={14} />} label="Ibalik sa bukid" onClick={() => { void handleRestore(); setShowMoreActions(false); }} variant="green" />}
+                        <ActionBtn icon={<Info size={14} />} label="Magtanong sa AI" onClick={() => { askAssistantAboutAnimal(); setShowMoreActions(false); }} variant="neutral" />
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* ── Tab Navigation (Farmer-First 7 Modules) ── */}
-        <div style={{
-          width: '100%', maxWidth: '100%', boxSizing: 'border-box',
-          overflowX: 'auto', overflowY: 'hidden',
-          scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' as any,
-          marginBottom: 16,
-        }}>
+        {/* ── Tab Navigation ── */}
+        <div className="animal-profile-tabs-wrap">
           <div style={{
-            display: 'inline-flex', gap: 4, minWidth: 'max-content',
+            display: 'flex', gap: 4, flexWrap: 'wrap', minWidth: 0,
             background: 'var(--glass-surface)',
             backdropFilter: 'var(--glass-blur-sm)',
             WebkitBackdropFilter: 'var(--glass-blur-sm)',
@@ -689,7 +1000,7 @@ export function AnimalProfilePage() {
             borderRadius: 'var(--radius-pill)',
             padding: 5,
             boxShadow: 'var(--shadow-sm)',
-          }}>
+          }} className="animal-profile-tabs">
             {tabs.map((t) => (
               <button
                 key={t.key}
@@ -717,540 +1028,270 @@ export function AnimalProfilePage() {
 
         {/* ── Tab Content ── */}
 
-        {/* 1. BUOD NG ALAGA (OVERVIEW) */}
+        {/* 1. KALAGAYAN NG ALAGA */}
         {tab === 'overview' && (
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-            gap: 18,
-            width: '100%', minWidth: 0,
-          }} className="ap-grid">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 18, width: '100%', minWidth: 0 }} className="ap-grid">
+            {animalMortalityHistory.length > 0 && (
+              <GlassCard gridSpan={3} style={{ borderColor: 'rgba(220, 38, 38, .35)' }}>
+                <CardTitle icon={AlertTriangle} title="Kasaysayan ng Pagkamatay" />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+                  {animalMortalityHistory.map((record) => (
+                    <Fragment key={record.id}>
+                      <StatRow label="Katayuan" value={record.corrected_at ? 'Itinama ang status' : 'NAMATAY NA'} />
+                      <StatRow label="Petsa ng pagkamatay" value={formatDate(record.date_of_death)} />
+                      <StatRow label="Dahilan" value={{ disease: 'Sakit / Disease', accident: 'Aksidente / Accident', birthing_complication: 'Panganganak / Birthing Complication', unknown: 'Hindi Alam / Unknown', other: record.cause_details || 'Iba Pa / Other' }[record.cause_of_death]} />
+                      <StatRow label="Naitala ni" value={record.recorded_by_name || 'Farm user'} />
+                      <StatRow label="Petsa ng pagtatala" value={formatCameraHistoryTime(record.recorded_at)} />
+                      {record.estimated_time && <StatRow label="Tinatayang oras" value={record.estimated_time.slice(0, 5)} />}
+                      {record.previous_health_status && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Dating kalagayan ng kalusugan" value={record.previous_health_status} /></div>}
+                      {record.previous_treatment && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Dating gamutan" value={record.previous_treatment} /></div>}
+                      {record.symptoms_before_death && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Sintomas bago namatay" value={record.symptoms_before_death} /></div>}
+                      {record.notes && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Karagdagang tala" value={record.notes} /></div>}
+                      {record.corrected_at && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Paliwanag sa pagwawasto" value={record.correction_reason || 'Walang paliwanag'} /></div>}
+                    </Fragment>
+                  ))}
+                </div>
+                <p style={{ margin: '12px 0 0', color: 'var(--text-secondary)', fontSize: 12 }}>Nananatiling makikita ang dating health, treatment, breeding, birth, timbang, camera, at sales history ng hayop.</p>
+              </GlassCard>
+            )}
+            <GlassCard gridSpan={3}>
+              <CardTitle icon={Activity} title="Mabilis na buod" />
+              <div className="animal-profile-quick-stats">
+                <StatRow variant="tile" label="Kalagayan" value={activeReminders.length || animalHealthAlerts.some((alert) => !alert.is_resolved) ? 'May paalala' : 'Walang paalala'} />
+                <StatRow variant="tile" label="Timbang" value={latestWeight ? `${latestWeight} kg` : 'Wala'} />
+                <StatRow variant="tile" label="Huling nakita" value={formatFarmerLastSeen(cameraLastSeenAt)} />
+              </div>
+              {(activeReminders.length > 0 || animalHealthAlerts.some((alert) => !alert.is_resolved)) && (
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginTop: 14, padding: '12px 14px', borderRadius: 12, background: 'var(--surface-hover)', color: 'var(--text)', fontSize: 13, lineHeight: 1.5 }}>
+                  <Bell size={16} style={{ color: '#B7791F', flexShrink: 0, marginTop: 1 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <strong>{activeReminders[0] || 'May paalala sa kalusugan'}</strong>
+                    {activeReminders.length > 1 && <span style={{ color: 'var(--text-secondary)' }}> · at {activeReminders.length - 1} pang paalala</span>}
+                    <button type="button" onClick={() => setTab('health')} style={{ display: 'block', padding: 0, marginTop: 4, border: 0, background: 'transparent', color: 'var(--color-primary, #238B45)', font: 'inherit', fontWeight: 700, cursor: 'pointer' }}>Tingnan ang kalusugan at mga tala</button>
+                  </div>
+                </div>
+              )}
+              {latestHealthRecord?.notes?.trim() && (
+                <p style={{ margin: '12px 0 0', color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+                  <strong style={{ color: 'var(--text)' }}>Huling obserbasyon:</strong> {latestHealthRecord.notes.trim().length > 180 ? `${latestHealthRecord.notes.trim().slice(0, 180)}…` : latestHealthRecord.notes.trim()}
+                </p>
+              )}
+            </GlassCard>
 
-            {/* Sales Details Card if Sold */}
             {isSold && (
               <GlassCard gridSpan={3} style={{ border: '1px solid #C7E9C0', background: 'linear-gradient(180deg, #F0FDF4 0%, #FFFFFF 100%)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                  <CardTitle icon={DollarSign} title="Detalye ng Pagbebenta" />
-                  <span style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '4px 12px',
-                    borderRadius: '9999px',
-                    backgroundColor: '#EAF6ED',
-                    color: '#238B45',
-                    fontSize: 12,
-                    fontWeight: 700,
-                  }}>
-                    <CheckCircle2 size={14} /> Naibenta ang {speciesLabel}
-                  </span>
-                </div>
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                  gap: 16,
-                  paddingTop: 8,
-                }}>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Timbang noong Nabenta</div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#1F2937', marginTop: 2 }}>
-                      {animalSale?.sold_weight || animal.weight_kg || '—'} kg
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Presyo ng Pagbebenta</div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#238B45', marginTop: 2 }}>
-                      ₱{(animalSale?.selling_price || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Halagang Natanggap</div>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#238B45', marginTop: 2 }}>
-                      ₱{(animalSale?.amount_received !== undefined && animalSale?.amount_received !== null ? animalSale.amount_received : (animalSale?.selling_price || 0)).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Presyo bawat Kilo</div>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: '#374151', marginTop: 2 }}>
-                      {animalSale?.price_per_kg ? `₱${animalSale.price_per_kg.toFixed(2)}/kg` : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Bumibili</div>
-                    <div style={{ fontSize: 15, fontWeight: 700, color: '#1F2937', marginTop: 2 }}>
-                      {animalSale?.buyer_name || 'Hindi tinukoy'}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Petsa ng Pagbebenta</div>
-                    <div style={{ fontSize: 15, fontWeight: 600, color: '#374151', marginTop: 2 }}>
-                      {animalSale?.sale_date ? formatDate(animalSale.sale_date) : '—'}
-                    </div>
-                  </div>
+                <CardTitle icon={DollarSign} title="Nabenta" />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 14 }}>
+                  <StatRow label="Presyo" value={`₱${(animalSale?.selling_price || 0).toLocaleString('en-US')}`} />
+                  <StatRow label="Natanggap" value={`₱${(animalSale?.amount_received ?? animalSale?.selling_price ?? 0).toLocaleString('en-US')}`} />
+                  <StatRow label="Petsa" value={animalSale?.sale_date ? formatDate(animalSale.sale_date) : '—'} />
                 </div>
               </GlassCard>
             )}
-
-            {/* CARD 1: KALAGAYAN NG ALAGA (Real-data farmer status) */}
-            <GlassCard>
-              <CardTitle icon={HeartPulse} title={`Kalagayan ng ${speciesLabel}`} />
-              <div style={{
-                background: farmerStatus.bg,
-                border: `1.5px solid ${farmerStatus.borderColor}44`,
-                borderRadius: 14,
-                padding: '16px',
-                marginBottom: 14,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 14,
-              }}>
-                <div style={{
-                  width: 48, height: 48, borderRadius: 12,
-                  background: '#FFFFFF',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
-                  flexShrink: 0,
-                }}>
-                  <StatusIcon size={26} color={farmerStatus.color} />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 18, fontWeight: 900, color: farmerStatus.color, lineHeight: 1.2 }}>
-                    ● {farmerStatus.label}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text)', marginTop: 4, lineHeight: 1.4, fontWeight: 500 }}>
-                    {farmerStatus.description}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <StatRow label="Huling Tala sa Kalusugan" value={hulingCheckDate} />
-                <StatRow
-                  label="Kasalukuyang Gamot"
-                  value={activeMedicine ? activeMedicine.name : 'Wala'}
-                  valueStyle={activeMedicine ? { color: '#DC2626', fontWeight: 800 } : {}}
-                />
-              </div>
-
-              {activeMedicine && (
-                <div style={{
-                  marginTop: 12,
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  background: 'rgba(220, 38, 38, 0.08)',
-                  border: '1px solid rgba(220, 38, 38, 0.25)',
-                  fontSize: 12,
-                }}>
-                  <div style={{ fontWeight: 700, color: '#DC2626', marginBottom: 2 }}>
-                    May gamot na ibinibigay:
-                  </div>
-                  <div style={{ color: 'var(--text)' }}>
-                    <strong>{activeMedicine.name}</strong> — {activeMedicine.dosage} ({activeMedicine.frequency})
-                  </div>
-                  <button
-                    onClick={() => setTab('inventory')}
-                    style={{
-                      marginTop: 8,
-                      padding: '5px 10px',
-                      borderRadius: 6,
-                      border: '1px solid rgba(220, 38, 38, 0.35)',
-                      background: '#fff',
-                      color: '#DC2626',
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Tingnan ang Gamot
-                  </button>
-                </div>
-              )}
-            </GlassCard>
-
-            {/* CARD 2: IMPORMASYON NG KAMBING / TUPA */}
-            <GlassCard>
-              <CardTitle icon={Info} title={`Impormasyon ng ${speciesLabel}`} />
-              <StatRow label="Animal ID" value={animal.tag_id} />
-              <StatRow label="Pangalan" value={animal.name} />
-              <StatRow label="Uri" value={animal.species === 'Goat' ? 'Kambing' : 'Tupa'} />
-              <StatRow label="Lahi" value={animal.breed || '—'} />
-              <StatRow label="Kasarian" value={animal.sex === 'Female' ? 'Babae' : 'Lalaki'} />
-              <StatRow label="Edad" value={ageLabel(animal.date_of_birth)} />
-              <StatRow
-                label="Timbang"
-                value={latestWeight ? `${latestWeight} kg` : 'Hindi nakatala'}
-                valueStyle={{ color: '#238B45', fontWeight: 800 }}
-              />
-              <StatRow
-                label="Kalagayan"
-                value={<StatusBadge label={farmerStatus.label} color={farmerStatus.color} bg={farmerStatus.bg} />}
-              />
-            </GlassCard>
-
-            {/* CARD 3: KALUSUGAN AT MGA PAALALA */}
-            <GlassCard>
-              <CardTitle icon={Activity} title="Kalusugan at Mga Paalala" />
-              {!isSold && (
-                <button
-                  onClick={() => navigate('/livestock-monitoring')}
-                  style={{
-                    width: '100%',
-                    padding: '10px',
-                    borderRadius: 10,
-                    border: 'none',
-                    background: 'linear-gradient(135deg, #238B45, #176B35)',
-                    color: '#fff',
-                    fontSize: 13,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    marginBottom: 14,
-                    boxShadow: '0 4px 14px rgba(35,139,69,0.3)',
-                  }}
-                >
-                  <Camera size={15} /> Camera Monitoring
-                </button>
-              )}
-
-              <StatRow label="Huling Pagsusuri" value={hulingCheckDate} />
-              <StatRow label="Mga Napansin" value={latestObservations} />
-              <StatRow label="Kasalukuyang Gamot" value={activeMedicine ? activeMedicine.name : 'Wala'} />
-
-              <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-light)' }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: 6 }}>
-                  Mga Paalala
-                </div>
-                {activeReminders.length > 0 ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {activeReminders.map((rem, idx) => (
-                      <div key={idx} style={{ fontSize: 12, color: 'var(--text)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span style={{ color: '#238B45', fontWeight: 800 }}>•</span>
-                        {rem}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Walang aktibong paalala sa ngayon.
-                  </div>
-                )}
-              </div>
-            </GlassCard>
-
-            {/* CARD 4: MGA TALA / NOTES (Spans 3 cols on desktop) */}
-            <GlassCard gridSpan={3}>
-              <CardTitle icon={ClipboardList} title="Mga Tala (Notes)" />
-              <p style={{
-                fontSize: 14, color: animal.notes ? 'var(--text)' : 'var(--text-secondary)',
-                lineHeight: 1.7, margin: 0, fontStyle: animal.notes ? 'normal' : 'italic',
-              }}>
-                {animal.notes || `Walang naitalang karagdagang tala para sa ${speciesLabel.toLowerCase()}ng ito.`}
-              </p>
-            </GlassCard>
-
-            <GlassCard gridSpan={3}>
-              <CardTitle icon={Camera} title="Kasaysayan sa Camera Monitoring" />
-              <StatRow label="Huling nakita at nakilala" value={formatCameraHistoryTime(animal.camera_last_seen_at)} />
-              <StatRow label="Huling QR ng eartag" value={formatCameraHistoryTime(animal.camera_last_qr_at)} />
-              {cameraHistoryState === 'loading' ? (
-                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Kinukuha ang pinakahuling tala…</p>
-              ) : cameraHistoryState === 'unavailable' ? (
-                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Hindi mabuksan ang camera history. Tiyaking nailapat ang camera history migration sa Supabase.</p>
-              ) : cameraHistory.length === 0 ? (
-                <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Wala pang naitalang pagdaan sa gate camera.</p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                  {cameraHistory.map((event) => (
-                    <div key={event.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: '1px solid var(--border-light)' }}>
-                      {event.direction === 'entry' ? <LogIn size={16} color="#238B45" /> : <LogOut size={16} color="#D97706" />}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <strong style={{ display: 'block', fontSize: 12 }}>{event.direction === 'entry' ? 'Nakabalik sa kulungan' : 'Lumabas sa gate'}</strong>
-                        <span style={{ display: 'block', marginTop: 2, color: 'var(--text-secondary)', fontSize: 11 }}>
-                          {event.movement_observation === 'prolonged_stop' ? 'Matagal na paghinto habang dumadaan · ipa-check ang hayop' : event.movement_observation === 'slow_approach' ? 'Mabagal ang galaw malapit sa gate · obserbahan' : 'Walang naitalang hindi pangkaraniwang paghinto'}
-                        </span>
-                      </div>
-                      <time style={{ flex: '0 0 auto', color: 'var(--text-secondary)', fontSize: 10 }}>{formatCameraHistoryTime(event.created_at)}</time>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </GlassCard>
-
           </div>
         )}
 
-        {/* 2. KALUSUGAN TAB (Comprehensive Health Timeline + legacy scans) */}
-        {tab === 'health' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-            {/* Real-time Comprehensive Animal Health Timeline */}
-            <AnimalHealthTimeline
-              animal={animal}
-              onOpenAssessmentModal={() => navigate('/livestock-monitoring')}
-              onOpenCaseModal={() => setHealthCaseModalOpen(true)}
-              onOpenTreatmentModal={() => setTreatmentManagementModalOpen(true)}
-            />
+        {tab === 'camera' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+            <GlassCard>
+              <div className="animal-profile-camera-actions">
+                <CardTitle icon={Camera} title="Camera Monitoring" />
+                {!isUnavailable && (
+                  <div className="animal-profile-camera-action-buttons">
+                    <Button variant="primary" onClick={() => openAnimalCamera('monitor')} leftIcon={<Camera size={15} />}>Buksan ang live camera</Button>
+                  </div>
+                )}
+              </div>
+              <div className="animal-profile-quick-stats">
+                <StatRow variant="tile" label="Huling Nakita" value={formatFarmerLastSeen(cameraLastSeenAt)} />
+                <StatRow variant="tile" label="Eartag Number" value={cameraLastEartagAt ? 'Nakilala sa camera' : 'Hindi pa nakikilala'} />
+                <StatRow variant="tile" label="Huling Galaw" value={latestCameraEvent ? (latestCameraEvent.direction === 'entry' ? 'Bumalik sa kulungan' : 'Lumabas') : 'Wala pang tala'} />
+              </div>
+              <p style={{ margin: '12px 0 0', color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.5 }}>
+                Binabasa ng camera ang numero sa eartag sa magkakasunod na kuha. Kung hindi malinaw ang numero, hindi huhulaan ang pagkakakilanlan.
+              </p>
+            </GlassCard>
 
             <GlassCard>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap' as const, gap: 10 }}>
-              <CardTitle icon={HeartPulse} title={`Kalusugan ng ${speciesLabel}`} />
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
-                <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() => navigate(`/health?action=check&animalId=${animal.id}`)}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                >
-                  <Stethoscope size={15} /> Health Check
-                </button>
-                {!isSold && (
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => navigate('/livestock-monitoring')}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                  >
-                    <Camera size={15} /> Camera Monitoring
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Kalagayan Card Banner */}
-            <div style={{
-              background: farmerStatus.bg,
-              border: `1.5px solid ${farmerStatus.borderColor}44`,
-              borderRadius: 12,
-              padding: '14px 16px',
-              marginBottom: 20,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 12,
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <StatusIcon size={24} color={farmerStatus.color} />
-                <div>
-                  <div style={{ fontSize: 16, fontWeight: 900, color: farmerStatus.color }}>
-                    Kalagayan: {farmerStatus.label}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text)', marginTop: 2 }}>
-                    {farmerStatus.description}
-                  </div>
-                </div>
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                Huling Check: <strong>{hulingCheckDate}</strong>
-              </div>
-            </div>
-
-            {/* Table of Health Records */}
-            {animalHealth.length === 0 ? (
-              <div className="empty-state">
-                <div className="es-icon"><HeartPulse size={24} /></div>
-                <h4>Bago ang {speciesLabel.toLowerCase()}ng ito o wala pang health record</h4>
-                <p>Para sa aktuwal na camera check, buksan ang Camera Monitoring. Walang hulang resulta na ilalagay sa health history.</p>
-                {!isSold && (
-                  <button
-                    className="btn btn-primary"
-                    style={{ marginTop: 12 }}
-                    onClick={() => navigate('/livestock-monitoring')}
-                  >
-                    <Camera size={14} /> Buksan ang Camera Monitoring
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 56, textAlign: 'center' }}>Larawan</th>
-                      <th>Petsa (Date)</th>
-                      <th>Gana sa Pagkain</th>
-                      <th>Sigla at Galaw</th>
-                      <th>Kalagayan</th>
-                      <th>Mga Napansin at Tala</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sortedHealth.map((r) => {
-                      // Format record-specific friendly status
-                      const isMed = r.reasons?.includes('Gamot') || r.notes?.includes('Ginagamot');
-                      const isConcern = r.risk_level === 'High' || r.risk_level === 'Critical' || Boolean((r as any).detected_conditions);
-                      const isMon = r.risk_level === 'Moderate';
-                      const recLabel = isMed ? 'Kailangan ng Gamot' : isConcern ? 'Kailangan ng Atensyon' : isMon ? 'Bantayan' : 'Maayos';
-                      const recColor = isMed ? '#DC2626' : isConcern ? '#EA580C' : isMon ? '#D97706' : '#16A34A';
-                      const recBg = isMed ? 'rgba(220, 38, 38, 0.12)' : isConcern ? 'rgba(234, 88, 12, 0.12)' : isMon ? 'rgba(217, 119, 6, 0.12)' : 'rgba(22, 163, 74, 0.12)';
-
-                      return (
-                        <tr key={r.id}>
-                          <td style={{ textAlign: 'center', verticalAlign: 'middle', padding: '6px 8px' }}>
-                            <HealthScanThumbnail
-                              record={r}
-                              screenings={animalScreenings}
-                              size={42}
-                              onClick={(url, rec) => {
-                                setScanLightboxUrl(url);
-                                setScanLightboxRecord(rec);
-                              }}
-                            />
-                          </td>
-                          <td>{formatDate(r.record_date)}</td>
-                          <td>{r.appetite ?? 'Normal'}</td>
-                          <td>{r.activity_level ?? 'Normal'}</td>
-                          <td>
-                            <StatusBadge label={recLabel} color={recColor} bg={recBg} />
-                          </td>
-                          <td style={{ maxWidth: 300, fontSize: 12 }}>
-                            {(r as any).detected_conditions ? (
-                              <span style={{ color: '#EA580C', fontWeight: 600 }}>{(r as any).detected_conditions}</span>
-                            ) : r.reasons ? (
-                              <span>{r.reasons}</span>
-                            ) : r.notes ? (
-                              <span style={{ color: 'var(--text-secondary)' }}>
-                                {r.notes.replace(/\[Larawan:\s*[^\]]+\]/g, '').trim()}
-                              </span>
-                            ) : (
-                              <span style={{ color: 'var(--text-secondary)' }}>Normal / Walang problema</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Chronological Health Scan Images Gallery (Requirements 10, 11, 12) */}
-            {sortedHealth.some((rec) => {
-              const res = resolveHealthImage(rec, animalScreenings);
-              return Boolean(res.path || res.url);
-            }) && (
-              <div
-                style={{
-                  marginTop: 20,
-                  paddingTop: 16,
-                  borderTop: '1px solid var(--border)',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    marginBottom: 12,
-                    flexWrap: 'wrap',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Camera size={16} color="#16A34A" />
-                    <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>
-                      Kasaysayan ng mga Larawan ng Health Scan (Chronological Scan History)
-                    </span>
-                  </div>
-                  <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    Pindutin ang larawan upang masuri nang malaki
-                  </span>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: 12,
-                    overflowX: 'auto',
-                    paddingBottom: 8,
-                  }}
-                >
-                  {sortedHealth
-                    .filter((rec) => {
-                      const res = resolveHealthImage(rec, animalScreenings);
-                      return Boolean(res.path || res.url);
-                    })
-                    .map((rec) => {
-                      const isMed = rec.reasons?.includes('Gamot') || rec.notes?.includes('Ginagamot');
-                      const isConcern =
-                        rec.risk_level === 'High' ||
-                        rec.risk_level === 'Critical' ||
-                        Boolean((rec as any).detected_conditions);
-                      const isMon = rec.risk_level === 'Moderate';
-                      const label = isMed
-                        ? 'Kailangan ng Gamot'
-                        : isConcern
-                        ? 'Kailangan ng Atensyon'
-                        : isMon
-                        ? 'Bantayan'
-                        : 'Maayos';
-                      const color = isMed
-                        ? '#DC2626'
-                        : isConcern
-                        ? '#EA580C'
-                        : isMon
-                        ? '#D97706'
-                        : '#16A34A';
-
-                      return (
-                        <div
-                          key={rec.id}
-                          style={{
-                            minWidth: 130,
-                            maxWidth: 150,
-                            background: 'var(--surface-sunken)',
-                            borderRadius: 10,
-                            border: '1px solid var(--border)',
-                            padding: 8,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 6,
-                            alignItems: 'center',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <HealthScanThumbnail
-                            record={rec}
-                            screenings={animalScreenings}
-                            size={110}
-                            onClick={(url, r) => {
-                              setScanLightboxUrl(url);
-                              setScanLightboxRecord(r);
-                            }}
-                          />
-                          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text)' }}>
-                            {formatDate(rec.record_date)}
-                          </div>
-                          <span
-                            style={{
-                              fontSize: 10,
-                              fontWeight: 700,
-                              color,
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                              background: `${color}18`,
-                              textAlign: 'center',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {label}
-                          </span>
+              <CardTitle icon={LogIn} title="Mga Naitalang Galaw" />
+              {cameraHistoryState === 'loading' ? <p style={{ color: 'var(--text-secondary)' }}>Kinukuha ang mga tala…</p>
+                : cameraHistoryState === 'unavailable' ? <p role="status" style={{ color: 'var(--text-secondary)' }}>Hindi makuha ang mga tala ngayon. Subukang muli mamaya.</p>
+                : cameraHistory.length === 0 ? <div className="animal-profile-zero-state">0</div>
+                : <div style={{ display: 'grid', gap: 10 }}>
+                  {cameraHistory.map((event) => (
+                    <div key={event.id} style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr)', gap: 12, padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      {event.direction === 'entry' ? <LogIn size={18} color="#238B45" /> : <LogOut size={18} color="#B7791F" />}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                          <strong>{event.direction === 'entry' ? 'Pumasok / bumalik sa kulungan' : 'Lumabas sa gate'}</strong>
+                          <time style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatCameraHistoryTime(event.created_at)}</time>
                         </div>
-                      );
-                    })}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', marginTop: 5, color: 'var(--text-secondary)', fontSize: 12 }}>
+                          <span>{event.eartag_verified ? `Number ${event.eartag_number} · Number Verified` : event.qr_verified ? 'Legacy QR Nakilala' : 'Hindi Nakilala'}</span>
+                          {event.movement_observation && event.movement_observation !== 'normal' && <span>Kailangan ng Atensyon</span>}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>}
+            </GlassCard>
+
+            <GlassCard>
+              <CardTitle icon={Activity} title="Mga Paalala sa Galaw" />
+              {cameraHistoryState === 'loading' ? <p style={{ color: 'var(--text-secondary)' }}>Kinukuha ang mga paalala…</p>
+                : cameraCrossings.length === 0 ? <p style={{ color: 'var(--text-secondary)' }}>Walang paalala sa galaw sa ngayon.</p>
+                : <div style={{ display: 'grid', gap: 10 }}>
+                  {cameraCrossings.map((crossing) => (
+                    <div key={crossing.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                        <strong>{crossing.direction === 'entry' ? 'Pumasok' : 'Lumabas'} · {crossing.eartag_verified ? `Number ${crossing.eartag_number} · Number Verified` : crossing.qr_verified ? 'Legacy QR Nakilala' : 'Hindi Nakilala'}</strong>
+                        <time style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatCameraHistoryTime(crossing.created_at)}</time>
+                      </div>
+                      <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: 12 }}>
+                        {crossing.movement_observation === 'normal' ? 'Walang kailangang tingnan sa galaw na ito.' : 'May napansing hindi karaniwang galaw. Mainam na tingnan ito nang personal.'}
+                      </p>
+                    </div>
+                  ))}
+                </div>}
+              {gateAlertsState === 'loading' ? <p style={{ color: 'var(--text-secondary)', marginTop: 12 }}>Kinukuha ang alerts…</p>
+                : gateAlertsState === 'unavailable' ? <p role="status" style={{ color: 'var(--text-secondary)', marginTop: 12 }}>Hindi makuha ang mga paalala ngayon.</p>
+                : gateAlerts.length > 0 && <div style={{ marginTop: 14 }}>
+                  <CardTitle icon={Bell} title="Mga Paalala" />
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {gateAlerts.map((alert) => (
+                      <div key={alert.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 10, background: 'var(--surface)' }}>
+                        <strong>{alert.alert_type === 'unaccounted' ? 'May hayop na hindi pa nakikita' : 'Kailangan ng Atensyon'}</strong>
+                        <div style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                          {alert.alert_type === 'unaccounted' ? 'Mainam na tingnan ang kulungan.' : 'May napansing hindi karaniwang galaw. Mainam na tingnan ito nang personal.'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>}
+            </GlassCard>
+          </div>
+        )}
+
+        {/* Kalusugan at Gamot: persisted observations and treatment records only */}
+        {tab === 'health' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+            <GlassCard>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                <CardTitle icon={Pill} title={'Gamot at Observations · ' + animal.name} />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {!isUnavailable && <Button variant="primary" size="sm" onClick={() => setAdministerModalOpen(true)} leftIcon={<Pill size={14} />}>Magtala ng treatment</Button>}
+                  {!isUnavailable && <Button variant="secondary" size="sm" onClick={() => setHealthCaseModalOpen(true)} leftIcon={<Plus size={14} />}>Magtala ng health case</Button>}
                 </div>
               </div>
-            )}
-          </GlassCard>
-        </div>
-      )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface-hover)' }}>
+                <strong>Saved records only</strong>
+                <span style={{ marginLeft: 'auto', color: 'var(--text-secondary)', fontSize: 12 }}>Huling tala: {hulingCheckDate}</span>
+              </div>              <div style={{ marginTop: 12 }}>
+                <StatRow label="Pinakahuling observation" value={latestObservations} />
+                <StatRow label="Naitalang treatment" value={activeTreatment ? activeTreatment.medicine_name + ' · ' + activeTreatment.status + ' · ' + activeTreatment.dosage + ' ' + activeTreatment.unit : 'Walang kasalukuyang active treatment'} />
+              </div>
+            </GlassCard>
 
-        {/* 3. BREEDING TAB */}
-        {tab === 'breeding' && (
+            <GlassCard>
+              <CardTitle icon={ClipboardList} title="Mga Tala sa Obserbasyon" />
+              {sortedHealth.length === 0 ? <p style={{ color: 'var(--text-secondary)' }}>Wala pang health observation na naitala para sa hayop na ito.</p>
+                : <div style={{ display: 'grid', gap: 10 }}>
+                  {sortedHealth.map((record) => (
+                    <article key={record.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                        <strong>{formatDate(record.record_date)}</strong>
+                      </div>
+                      {record.notes && <p style={{ margin: '8px 0 0', color: 'var(--text-secondary)', fontSize: 13, whiteSpace: 'pre-wrap' }}>{record.notes}</p>}
+                      {!record.notes && <p style={{ margin: '8px 0 0', color: 'var(--text-secondary)', fontSize: 13 }}>Walang note sa lumang record na ito.</p>}
+                    </article>
+                  ))}
+                </div>}
+            </GlassCard>
+
+            <GlassCard>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                <CardTitle icon={Camera} title="Suriin ang kalagayan" />
+                {!isUnavailable && <Button variant="primary" size="sm" onClick={() => navigate('/health-screening', { state: { animalId: animal.id } })} leftIcon={<Camera size={14} />}>Buksan ang Health Camera</Button>}
+              </div>
+              {cameraHealthScreeningsUnavailable
+                ? <p role="status" style={{ color: 'var(--text-secondary)' }}>Hindi mabasa ang history ngayon. Ilapat ang pinakabagong database migration at subukan muli.</p>
+                : cameraHealthScreenings.length === 0
+                  ? <p style={{ color: 'var(--text-secondary)' }}>Wala pang naitalang pagsusuri para sa hayop na ito.</p>
+                  : <div style={{ display: 'grid', gap: 9 }}>
+                    {cameraHealthScreenings.map((record) => {
+                      const label = record.visible_status === 'attention' ? 'Kailangan ng Atensyon' : record.visible_status === 'watch' ? 'Bantayan' : 'Maayos ang nakikitang bahagi';
+                      const color = record.visible_status === 'attention' ? '#b42318' : record.visible_status === 'watch' ? '#a15c00' : '#176b39';
+                      return (
+                        <article key={record.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                          <strong style={{ color }}>{label}</strong>
+                          <div style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: 12 }}>{formatCameraHistoryTime(record.created_at)}</div>
+                          {record.observed_concern && <p style={{ margin: '7px 0 0', fontSize: 13 }}>{record.affected_area ? `${record.affected_area}: ` : ''}{record.observed_concern}</p>}
+                          {record.recommendation && <p style={{ margin: '5px 0 0', color: 'var(--text-secondary)', fontSize: 13 }}>{record.recommendation}</p>}
+                          <small style={{ display: 'block', marginTop: 6, color: 'var(--text-secondary)' }}>Paunang visual screening lamang; hindi diagnosis.</small>
+                        </article>
+                      );
+                    })}
+                  </div>}
+            </GlassCard>
+
+            <GlassCard>
+              <CardTitle icon={Pill} title="Gamot at Treatment History" />
+              {sortedTreatments.length === 0 ? <p style={{ color: 'var(--text-secondary)' }}>Wala pang treatment record na nakakabit sa animal ID na ito.</p>
+                : <div style={{ display: 'grid', gap: 10 }}>
+                  {sortedTreatments.map((treatment) => (
+                    <article key={treatment.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                        <strong>{treatment.medicine_name}</strong>
+                        <StatusBadge label={treatment.status} color={/ongoing|kasalukuyang ginagamot|kailangan ng gamot/i.test(treatment.status) ? '#176B35' : '#64748B'} bg={/ongoing|kasalukuyang ginagamot|kailangan ng gamot/i.test(treatment.status) ? 'rgba(35,139,69,0.12)' : 'var(--surface-hover)'} />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 6, marginTop: 8, color: 'var(--text-secondary)', fontSize: 12 }}>
+                        <span>Dosis: {treatment.dosage} {treatment.unit}</span>
+                        <span>Dalas: {treatment.frequency}</span>
+                        <span>Paraan: {treatment.route}</span>
+                        <span>Simula: {formatDate(treatment.start_date)}</span>
+                        <span>Hanggang: {formatDate(treatment.end_date ?? null)}</span>
+                        <span>Nagbigay: {treatment.administering_person || 'Hindi nakatala'}</span>
+                      </div>
+                      {treatment.treatment_notes && <p style={{ margin: '8px 0 0', color: 'var(--text-secondary)', fontSize: 13, whiteSpace: 'pre-wrap' }}>{treatment.treatment_notes}</p>}
+                    </article>
+                  ))}
+                </div>}
+            </GlassCard>
+
+            <GlassCard>
+              <CardTitle icon={AlertTriangle} title="Health Cases at Alerts" />
+              {animalHealthCases.length === 0 && animalHealthAlerts.length === 0
+                ? <p style={{ color: 'var(--text-secondary)' }}>Wala pang health case o health alert para sa hayop na ito.</p>
+                : <div style={{ display: 'grid', gap: 10 }}>
+                  {animalHealthCases.map((healthCase) => (
+                    <article key={healthCase.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <strong>{healthCase.suspected_condition}</strong>
+                      <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: 12 }}>
+                        {healthCase.case_status} · {healthCase.severity} · {formatDate(healthCase.date_reported)}
+                        {healthCase.confirmed_diagnosis ? ' · Kumpirmadong diagnosis: ' + healthCase.confirmed_diagnosis : ''}
+                        {healthCase.follow_up_date ? ' · Follow-up: ' + formatDate(healthCase.follow_up_date) : ''}
+                      </div>
+                      {healthCase.clinical_notes && <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: 13 }}>{healthCase.clinical_notes}</p>}
+                    </article>
+                  ))}
+                  {animalHealthAlerts.map((alert) => (
+                    <article key={alert.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <strong>{alert.message}</strong>
+                      <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: 12 }}>
+                        {alert.is_resolved ? 'Resolved' : 'Active'} · {alert.severity} · {formatCameraHistoryTime(alert.created_at)}
+                      </div>
+                    </article>
+                  ))}
+                </div>}
+            </GlassCard>
+          </div>
+        )}
+        {tab === 'records' && (
+          <AnimalProfileRecordSection title="Breeding history" count={animalBreedings.length}>
           <GlassCard>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap' as const, gap: 10 }}>
               <CardTitle icon={Heart} title="Talaan ng Pagpaparami (Breeding)" />
-              <button className="btn btn-primary btn-sm" onClick={() => navigate('/breeding')}>
+              <button className="btn btn-primary btn-sm" onClick={() => openAnimalModule('/breeding')} disabled={isUnavailable}>
                 <Plus size={15} /> Magdagdag ng Record
               </button>
             </div>
@@ -1269,21 +1310,34 @@ export function AnimalProfilePage() {
                       <th>Inaasahang Panganganak</th>
                       <th>Katayuan</th>
                       <th>Natitirang Araw</th>
+                      <th>Resulta / Bagong Alaga</th>
                     </tr>
                   </thead>
                   <tbody>
                     {animalBreedings.map((b) => {
                       const days = b.expected_kidding_date ? daysUntil(b.expected_kidding_date) : null;
+                      const birthEvent = breedingBirthEvents.find((event) => event.breeding_id === b.id);
+                      const newborns = birthEvent ? animalNewborns.filter((newborn) => newborn.birth_event_id === birthEvent.id) : [];
+                      const isDue = b.status === 'Pregnant' && days !== null && days <= 0;
                       return (
                         <tr key={b.id}>
                           <td>{formatDate(b.mating_date)}</td>
-                          <td>{formatDate(b.expected_kidding_date)}</td>
+                          <td>{formatDate(b.expected_kidding_date ?? null)}</td>
                           <td>
-                            <span className={`badge badge-${b.status === 'Pregnant' ? 'blue' : b.status === 'Kidded' ? 'green' : 'gray'}`}>
-                              {b.status === 'Pregnant' ? 'Buntis' : b.status === 'Kidded' ? 'Nanganak na' : b.status}
+                            <span className={`badge badge-${isDue ? 'orange' : b.status === 'Pregnant' ? 'blue' : b.status === 'Kidded' ? 'green' : 'gray'}`}>
+                              {isDue ? 'Due na manganak' : b.status === 'Pregnant' ? 'Buntis' : b.status === 'Kidded' ? 'Nanganak na' : b.status === 'Failed' ? 'Nabigo' : b.status}
                             </span>
                           </td>
                           <td>{days !== null && days >= 0 ? `${days} araw` : '—'}</td>
+                          <td>
+                            {birthEvent ? (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 145 }}>
+                                <strong>{birthEvent.outcome === 'successful' ? 'Matagumpay na Panganganak' : birthEvent.result_label || 'Naitala ang resulta'}</strong>
+                                <span>{formatDate(birthEvent.actual_birth_date || birthEvent.event_date)}</span>
+                                {newborns.length > 0 && <span>Bagong alaga: {newborns.map((newborn) => newborn.tag_id).join(', ')}</span>}
+                              </div>
+                            ) : '—'}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1292,14 +1346,15 @@ export function AnimalProfilePage() {
               </div>
             )}
           </GlassCard>
+          </AnimalProfileRecordSection>
         )}
 
-        {/* 4. VACCINATION TAB */}
-        {tab === 'vaccination' && (
+        {tab === 'health' && (
+          <AnimalProfileRecordSection title="Vaccination records" count={animalVaccinations.length}>
           <GlassCard>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap' as const, gap: 10 }}>
               <CardTitle icon={Syringe} title={`Mga Bakuna ng ${speciesLabel}`} />
-              <button className="btn btn-primary btn-sm" onClick={() => navigate('/vaccinations')}>
+              <button className="btn btn-primary btn-sm" onClick={() => openAnimalModule('/vaccinations')} disabled={isUnavailable}>
                 <Plus size={15} /> Magdagdag ng Bakuna
               </button>
             </div>
@@ -1334,10 +1389,11 @@ export function AnimalProfilePage() {
               </div>
             )}
           </GlassCard>
+          </AnimalProfileRecordSection>
         )}
 
-        {/* 5. INVENTORY & MEDICATION TAB (MGA GAMOT AT GAMIT) */}
-        {tab === 'inventory' && (
+        {tab === 'health' && (
+          <AnimalProfileRecordSection title="Medicine and supplies used" count={animalInventoryUsage.length}>
           <GlassCard>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
               <CardTitle icon={Package} title="Mga Gamot at Gamit mula sa Imbentaryo" />
@@ -1350,13 +1406,15 @@ export function AnimalProfilePage() {
                   size="sm"
                   leftIcon={<Plus size={14} />}
                   onClick={() => {
-                    if (isSold) {
-                      toast(`Hindi maaaring bigyan ng gamot ang nabentang ${speciesLabel.toLowerCase()}.`, 'error');
+                    if (isUnavailable) {
+                      toast(isSold
+                        ? `Hindi maaaring bigyan ng gamot ang nabentang ${speciesLabel.toLowerCase()}.`
+                        : 'Ibalik muna sa Archived Records bago magtala ng bagong gamutan.', 'error');
                       return;
                     }
                     setAdministerModalOpen(true);
                   }}
-                  disabled={isSold}
+                  disabled={isUnavailable}
                 >
                   Bigyan ng Gamot / Gamit
                 </Button>
@@ -1424,52 +1482,99 @@ export function AnimalProfilePage() {
               </div>
             )}
           </GlassCard>
+          </AnimalProfileRecordSection>
         )}
 
-        {/* 6. FEED TAB (PAKAIN) */}
-        {tab === 'feed' && (
+        {tab === 'records' && (
+          <AnimalProfileRecordSection title="Sale record" count={animalSale ? 1 : 0}>
           <GlassCard>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap' as const, gap: 10 }}>
-              <CardTitle icon={Wheat} title="Pakain at Konsumo" />
-              <button className="btn btn-primary btn-sm" onClick={() => navigate('/feed')}>
-                <Plus size={15} /> Magtala ng Pakain
-              </button>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+              <CardTitle icon={DollarSign} title={`Sales History · ${animal.tag_id}`} />
+              {!isUnavailable && <Button variant="primary" onClick={() => openAnimalModule('/sales')} leftIcon={<Plus size={14} />}>Ibenta ang hayop na ito</Button>}
+              <Button variant="secondary" onClick={() => navigate('/sales')}>Buksan ang Sales</Button>
             </div>
-            {animalFeed.length === 0 ? (
-              <div className="empty-state">
-                <div className="es-icon"><Wheat size={24} /></div>
-                <h4>Walang talaan ng pakain</h4>
-                <p>Magtala ng konsumo sa pagkain upang masubaybayan ang gastos at nutrisyon.</p>
+            {animalSale ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
+                <StatRow label="Status" value="Sold" />
+                <StatRow label="Petsa ng benta" value={formatDate(animalSale.sale_date)} />
+                <StatRow label="Timbang noong nabenta" value={`${animalSale.sold_weight} kg`} />
+                <StatRow label="Selling price" value={`₱${Number(animalSale.selling_price).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`} />
+                <StatRow label="Amount received" value={`₱${Number(animalSale.amount_received).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`} />
+                <StatRow label="Natitirang balanse" value={`₱${Number(animalSale.remaining_balance).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`} />
+                <StatRow label="Payment status" value={animalSale.payment_status} />
+                <StatRow label="Buyer" value={animalSale.buyer_name || 'Hindi nakatala'} />
+                <StatRow label="Buyer contact" value={animalSale.buyer_contact || 'Hindi nakatala'} />
+                <StatRow label="Sale reference" value={animalSale.id} />
+                {animalSale.notes && <div style={{ gridColumn: '1 / -1' }}><StatRow label="Notes" value={animalSale.notes} /></div>}
               </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Petsa (Date)</th>
-                      <th>Uri ng Pagkain</th>
-                      <th>Dami (Quantity)</th>
-                      <th>Halaga (Cost)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {animalFeed.map((f) => (
-                      <tr key={f.id}>
-                        <td>{formatDate(f.record_date)}</td>
-                        <td style={{ fontWeight: 600 }}>{f.feed_type}</td>
-                        <td>{f.quantity_kg} kg</td>
-                        <td>{f.cost ? `₱${f.cost}` : '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <p style={{ color: 'var(--text-secondary)' }}>{isArchived ? 'Naka-archive ang animal record na ito at wala pang sale record.' : 'Wala pang sale record para sa permanenteng animal ID na ito.'}</p>
             )}
+            <p style={{ margin: '14px 0 0', color: 'var(--text-secondary)', fontSize: 12 }}>
+              Magkakasamang naitatala rito ang benta at huling timbang ng alaga.
+            </p>
           </GlassCard>
+          </AnimalProfileRecordSection>
         )}
 
-        {/* 7. ULAT TAB (WEIGHT HISTORY & ANIMAL SUMMARY REPORTS) */}
-        {tab === 'report' && (
+        {tab === 'records' && (
+          <AnimalProfileRecordSection title="Activity and alerts" count={profileActivity.length + gateAlerts.length + animalHealthAlerts.length}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+            <GlassCard>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <CardTitle icon={History} title={`Activity History · ${animal.tag_id}`} />
+                <Button variant="secondary" onClick={() => void loadAnimalContext()} leftIcon={<RotateCcw size={14} />}>I-refresh ang records</Button>
+              </div>
+              {activityHistoryState === 'loading' ? <p style={{ color: 'var(--text-secondary)' }}>Kinukuha ang activity history…</p>
+                : activityHistoryState === 'unavailable' ? <div role="alert" style={{ color: 'var(--text-secondary)' }}>
+                  Hindi mabuksan ang talaan ng gawain sa ngayon. I-refresh mamaya o humingi ng tulong sa tagapangasiwa.
+                </div>
+                : profileActivity.length === 0 ? <p style={{ color: 'var(--text-secondary)' }}>Wala pang activity log na naka-link sa internal animal ID na ito.</p>
+                : <div style={{ display: 'grid', gap: 9 }}>
+                  {profileActivity.map((entry) => (
+                    <article key={entry.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                        <strong>{entry.module} · {entry.action}</strong>
+                        <time style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatCameraHistoryTime(entry.created_at)}</time>
+                      </div>
+                      <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: 12 }}>
+                        Gumawa: {entry.actor_name || 'System / User'} · Resulta: {entry.status}
+                        {entry.entity_id ? ' · Reference: ' + entry.entity_id : ''}
+                        {entry.entity_name ? ' · ' + entry.entity_name : ''}
+                      </div>
+                    </article>
+                  ))}
+                </div>}
+            </GlassCard>
+            <GlassCard>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <CardTitle icon={Bell} title="Mga Alert para sa Hayop na Ito" />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button variant="secondary" size="sm" onClick={() => setTab('camera')}>Camera alerts</Button>
+                  <Button variant="secondary" size="sm" onClick={() => setTab('health')}>Health alerts</Button>
+                </div>
+              </div>
+              {[...gateAlerts.map((alert) => ({ id: alert.id, message: alert.message, status: alert.status, created_at: alert.created_at, source: 'Camera' })),
+                ...animalHealthAlerts.map((alert) => ({ id: alert.id, message: alert.message, status: alert.is_resolved ? 'resolved' : 'active', created_at: alert.created_at, source: 'Health' }))]
+                .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).length === 0
+                ? <p style={{ color: 'var(--text-secondary)' }}>Walang alert record na naka-link sa hayop na ito.</p>
+                : <div style={{ display: 'grid', gap: 8 }}>
+                  {[...gateAlerts.map((alert) => ({ id: alert.id, message: alert.message, status: alert.status, created_at: alert.created_at, source: 'Camera' })),
+                    ...animalHealthAlerts.map((alert) => ({ id: alert.id, message: alert.message, status: alert.is_resolved ? 'resolved' : 'active', created_at: alert.created_at, source: 'Health' }))]
+                    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).map((alert) => (
+                      <div key={alert.source + alert.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 10, background: 'var(--surface)' }}>
+                        <strong>{alert.message}</strong>
+                        <div style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: 12 }}>{alert.source} · {alert.status} · {formatCameraHistoryTime(alert.created_at)}</div>
+                      </div>
+                    ))}
+                </div>}
+            </GlassCard>
+          </div>
+          </AnimalProfileRecordSection>
+        )}
+
+        {tab === 'records' && (
+          <AnimalProfileRecordSection title="Weight and health summary" count={animalWeights.length}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             {/* Weight Progression Chart & Full Weight Records (Preserved here without standalone main tab) */}
             <GlassCard>
@@ -1531,7 +1636,7 @@ export function AnimalProfilePage() {
 
             {/* Summary Statistics of all Records */}
             <GlassCard>
-              <CardTitle icon={ClipboardList} title={`Buod ng mga Naitala sa ${speciesLabel}`} />
+              <CardTitle icon={ClipboardList} title={`Mga Naitala sa ${speciesLabel}`} />
               <div style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
@@ -1539,7 +1644,7 @@ export function AnimalProfilePage() {
                 marginBottom: 16,
               }}>
                 <div style={{ padding: '14px', borderRadius: 10, background: 'var(--surface)', border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Health Checks</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Mga Tala sa Obserbasyon</div>
                   <div style={{ fontSize: 22, fontWeight: 900, color: 'var(--text)', marginTop: 4 }}>{animalHealth.length}</div>
                 </div>
                 <div style={{ padding: '14px', borderRadius: 10, background: 'var(--surface)', border: '1px solid var(--border)' }}>
@@ -1557,15 +1662,13 @@ export function AnimalProfilePage() {
               </div>
 
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <Button variant="secondary" onClick={downloadQR} leftIcon={<Download size={15} />}>
-                  I-download ang QR Code
-                </Button>
-                <Button variant="secondary" onClick={printQR} leftIcon={<Printer size={15} />}>
-                  I-print ang QR Code
+                <Button variant="secondary" onClick={() => setAnimalQRModalOpen(true)} leftIcon={<QrCode size={15} />}>
+                  Buksan ang QR ID card
                 </Button>
               </div>
             </GlassCard>
           </div>
+          </AnimalProfileRecordSection>
         )}
 
         {/* Spacing at bottom */}
@@ -1574,6 +1677,104 @@ export function AnimalProfilePage() {
 
       {/* ── Responsive grid CSS ── */}
       <style>{`
+        .animal-profile-quick-stats {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 10px;
+        }
+        .animal-profile-stat-tile {
+          min-width: 0;
+          padding: 12px 13px;
+          border: 1px solid var(--border-light);
+          border-radius: 13px;
+          background: var(--surface);
+        }
+        .animal-profile-stat-label {
+          display: block;
+          margin-bottom: 5px;
+          color: var(--text-secondary);
+          font-size: 11px;
+          font-weight: 700;
+          line-height: 1.35;
+        }
+        .animal-profile-stat-value {
+          display: block;
+          min-width: 0;
+          color: var(--text);
+          font-size: 14px;
+          font-weight: 700;
+          line-height: 1.45;
+          text-align: left;
+          overflow-wrap: anywhere;
+        }
+        .animal-profile-zero-state {
+          display: grid;
+          min-height: 112px;
+          place-items: center;
+          color: var(--text-secondary);
+          font-size: 28px;
+          font-weight: 800;
+        }
+        .animal-profile-camera-actions {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 12px;
+          margin-bottom: 8px;
+        }
+        .animal-profile-camera-actions > div:first-child { margin-bottom: 0 !important; }
+        .animal-profile-camera-action-buttons {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .animal-profile-main-actions {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 8px;
+          position: relative;
+          z-index: 10;
+        }
+        .animal-profile-more-actions {
+          position: relative;
+          display: inline-flex;
+          z-index: 20;
+        }
+        .animal-profile-more-actions-menu {
+          position: absolute;
+          top: calc(100% + 8px);
+          right: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          min-width: 190px;
+          width: max-content;
+          padding: 8px;
+          border: 1px solid var(--glass-border);
+          border-radius: 14px;
+          background: var(--glass-surface);
+          backdrop-filter: var(--glass-blur);
+          -webkit-backdrop-filter: var(--glass-blur);
+          box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+          z-index: 30;
+        }
+        .animal-profile-tabs-wrap {
+          width: 100%;
+          max-width: 100%;
+          margin-bottom: 16px;
+          overflow: hidden;
+        }
+        .animal-profile-tabs {
+          flex-wrap: nowrap !important;
+          overflow-x: auto;
+          overscroll-behavior-x: contain;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+        }
+        .animal-profile-tabs::-webkit-scrollbar { display: none; }
+        .animal-profile-tabs > button { flex: 0 0 auto; }
         .ap-grid {
           grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
         }
@@ -1581,13 +1782,29 @@ export function AnimalProfilePage() {
           .ap-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
           }
-          .ap-grid > div[style*="span 2"] {
+          .animal-profile-quick-stats {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+          .ap-grid > div[style*="span 2"],
+          .ap-grid > div[style*="span 3"] {
             grid-column: span 2 !important;
           }
         }
         @media (max-width: 640px) {
           .ap-grid {
             grid-template-columns: 1fr !important;
+          }
+          .animal-profile-quick-stats {
+            grid-template-columns: 1fr;
+          }
+          .animal-profile-camera-actions {
+            align-items: stretch;
+          }
+          .animal-profile-camera-action-buttons {
+            width: 100%;
+          }
+          .animal-profile-camera-action-buttons > button {
+            flex: 1 1 180px;
           }
           .ap-grid > div[style*="span 2"],
           .ap-grid > div[style*="span 3"] {
@@ -1603,85 +1820,94 @@ export function AnimalProfilePage() {
         }
       `}</style>
 
-      {/* ── QR Modal ── */}
-      <Modal open={qrOpen} onClose={() => setQrOpen(false)} size="sm">
-        <ModalHeader title={`QR Code — ${animal.name}`} onClose={() => setQrOpen(false)} />
-        <ModalBody>
-          <div className="qr-display" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-            <QRCanvas value={buildAnimalQrPayload(animal)} size={240} />
-            <div style={{ textAlign: 'center' }}>
-              <p style={{ fontWeight: 800, fontSize: 16, margin: '0 0 2px' }}>{animal.name}</p>
-              <p style={{ color: 'var(--color-primary, #238B45)', fontSize: 13, fontWeight: 600, margin: 0 }}>{animal.tag_id}</p>
-              <p style={{ color: 'var(--color-text-secondary, #64748B)', fontSize: 12, marginTop: 6 }}>I-scan ang eartag QR sa Camera Monitoring para makumpirma ang pagdaan sa gate.</p>
-            </div>
-          </div>
-        </ModalBody>
-        <ModalFooter>
-          <Button variant="secondary" onClick={() => setQrOpen(false)}>Isara</Button>
-          <Button variant="secondary" onClick={downloadQR} leftIcon={<Download size={15} />}>Download</Button>
-          <Button variant="primary" onClick={printQR} leftIcon={<Printer size={15} />}>Print</Button>
-        </ModalFooter>
-      </Modal>
-
       {/* ── Edit Modal ── */}
-      <Modal open={editOpen} onClose={() => setEditOpen(false)} size="md">
-        <ModalHeader title={`I-edit ang ${speciesLabel}`} onClose={() => setEditOpen(false)} />
+      <Modal open={editOpen} onClose={closeEdit} size="md">
+        <ModalHeader title={`I-edit ang ${speciesLabel}`} onClose={closeEdit} />
         <ModalBody>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text-primary, #0F172A)' }}>
-                  Animal ID (Tag)
-                </label>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '9px 14px',
-                    borderRadius: 'var(--radius-md, 12px)',
-                    background: 'var(--color-surface-elevated, rgba(255, 255, 255, 0.06))',
-                    border: '1.5px solid var(--color-border, rgba(255, 255, 255, 0.15))',
-                    minHeight: 44,
+            {animal.user_id === user?.id && (
+              <FormField label="Bagong profile photo" helperText="JPG, PNG, o WebP hanggang 10 MB. Kailangan ang AI appearance check bago i-save ang bagong larawan.">
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={processingPhoto || inspectingPhoto}
+                  onChange={(event) => {
+                    void handleProfilePhotoChange(event.target.files?.[0]);
+                    event.target.value = '';
                   }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Tag size={16} color="var(--color-primary, #238B45)" />
-                    <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--color-primary, #238B45)', letterSpacing: '0.02em' }}>
-                      {editForm.tag_id || '—'}
-                    </span>
+                  style={{ width: '100%', color: 'var(--text-secondary)' }}
+                />
+                {profilePhoto && (
+                  <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+                    <img
+                      src={profilePhoto}
+                      alt="Preview ng bagong profile photo"
+                      style={{ width: '100%', maxHeight: 220, objectFit: 'contain', borderRadius: 10, background: 'var(--surface-secondary, #f3f5f4)' }}
+                    />
+                    <Button
+                      variant="secondary"
+                      leftIcon={<Sparkles size={16} />}
+                      loading={inspectingPhoto}
+                      disabled={saving || processingPhoto}
+                      onClick={() => void inspectProfilePhoto()}
+                    >
+                      {photoInspected ? 'Suriin Muli gamit ang AI' : 'Suriin ang Hitsura gamit ang AI'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      disabled={saving || inspectingPhoto || processingPhoto}
+                      onClick={() => {
+                        photoCheckGenerationRef.current += 1;
+                        setProfilePhoto(null);
+                        setPhotoInspection('');
+                        setPhotoInspected(false);
+                      }}
+                    >
+                      Alisin ang bagong larawan
+                    </Button>
+                    {photoInspection && (
+                      <div role="status" style={{ padding: 12, borderRadius: 10, background: 'var(--surface-secondary, #f3f5f4)', whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.5 }}>
+                        <strong>Paunang visual observation</strong>
+                        <p style={{ margin: '6px 0 0' }}>{photoInspection}</p>
+                      </div>
+                    )}
+                    <small style={{ color: 'var(--text-secondary)' }}>
+                      Visual observation lamang ito, hindi diagnosis. Nasa public image storage ang larawan at makikita ng sinumang may link; lalabas din ito sa QR profile kung naka-enable.
+                    </small>
                   </div>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: '#10B981',
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      padding: '3px 8px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(16, 185, 129, 0.25)',
-                    }}
-                  >
-                    <CheckCircle2 size={12} color="#10B981" />
-                    Rehistradong ID
-                  </span>
-                </div>
-                <span style={{ fontSize: 11, color: 'var(--color-text-secondary, #64748B)', marginTop: -2 }}>
-                  Ang Animal ID ay permanente at hindi maaaring baguhin nang manu-mano.
-                </span>
-              </div>
+                )}
+              </FormField>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
               <FormField label="Pangalan" required>
                 <Input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+              </FormField>
+              <FormField label="Numero ng Eartag" helperText="Numero sa eartag na makikita ng camera.">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={editForm.eartag_number}
+                  onChange={(e) => setEditForm({ ...editForm, eartag_number: e.target.value })}
+                  placeholder="Hal. 1, 10, 25"
+                />
               </FormField>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
               <FormField label="Species">
                 <Select
                   value={editForm.species}
-                  onChange={(e) => setEditForm({ ...editForm, species: e.target.value as Species })}
+                  onChange={(e) => {
+                    setEditForm({ ...editForm, species: e.target.value as Species });
+                    if (profilePhoto) {
+                      photoCheckGenerationRef.current += 1;
+                      photoAnalysisAbortRef.current?.abort();
+                      photoAnalysisAbortRef.current = null;
+                      setInspectingPhoto(false);
+                      setPhotoInspected(false);
+                      setPhotoInspection('');
+                    }
+                  }}
                   options={[{ value: 'Goat', label: 'Goat / Kambing' }, { value: 'Sheep', label: 'Sheep / Tupa' }]}
                 />
               </FormField>
@@ -1722,19 +1948,18 @@ export function AnimalProfilePage() {
           </div>
         </ModalBody>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setEditOpen(false)}>Kanselahin</Button>
-          <Button variant="primary" onClick={handleSaveEdit} loading={saving}>I-save ang Pagbabago</Button>
+          <Button variant="secondary" onClick={closeEdit}>Kanselahin</Button>
+          <Button variant="primary" onClick={handleSaveEdit} loading={saving} disabled={processingPhoto || Boolean(profilePhoto && !photoInspected) || inspectingPhoto}>I-save ang Pagbabago</Button>
         </ModalFooter>
       </Modal>
 
       {/* ── Confirm Delete ── */}
       <ConfirmDialog
         open={confirmDelete}
-        title="Burahin ang Rekord"
-        message={`Sigurado ka bang nais mong burahin si ${animal.name} (${animal.tag_id})? Mabubura din ang lahat ng kaugnay na talaan nito sa bukid. Hindi na ito maibabalik kapag nabura.`}
-        confirmLabel="Oo, Burahin"
+        title="I-archive ang alaga?"
+        message={`Itatago si ${animal.name} (${animal.tag_id}) sa active herd. Mananatili ang mga tala nito at maaari itong ibalik mula sa Archived Records.`}
+        confirmLabel="I-archive"
         cancelLabel="Huwag Muna"
-        danger
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(false)}
       />
@@ -1747,18 +1972,6 @@ export function AnimalProfilePage() {
         onSuccess={() => {
           farmData.refresh();
         }}
-      />
-
-      {/* ── Health Scan Lightbox Modal (Requirement 12) ── */}
-      <HealthScanLightboxModal
-        open={Boolean(scanLightboxUrl)}
-        onClose={() => {
-          setScanLightboxUrl(null);
-          setScanLightboxRecord(null);
-        }}
-        record={scanLightboxRecord}
-        animal={animal ?? null}
-        imageUrl={scanLightboxUrl}
       />
 
       {/* ── Official QR Code ID Card Modal ── */}
@@ -1776,13 +1989,12 @@ export function AnimalProfilePage() {
         onCaseCreated={() => farmData.refresh()}
       />
 
-      {/* ── Treatment & Medication Modal ── */}
-      <TreatmentManagementModal
-        isOpen={treatmentManagementModalOpen}
-        onClose={() => setTreatmentManagementModalOpen(false)}
-        preselectedAnimalId={animal.id}
-        onTreatmentSaved={() => farmData.refresh()}
+      <MortalityRecordModal
+        animal={animal}
+        open={mortalityModalOpen}
+        onClose={() => setMortalityModalOpen(false)}
       />
+
     </>
   );
 }
@@ -1815,15 +2027,4 @@ function ActionBtn({ icon, label, onClick, variant }: {
       {icon} {label}
     </button>
   );
-}
-
-// ─── QR Canvas ────────────────────────────────────────────────────────────────
-function QRCanvas({ value, size }: { value: string; size: number }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    if (ref.current && value) {
-      QRCode.toCanvas(ref.current, value, { width: size, margin: 2 });
-    }
-  }, [value, size]);
-  return <canvas ref={ref} />;
 }

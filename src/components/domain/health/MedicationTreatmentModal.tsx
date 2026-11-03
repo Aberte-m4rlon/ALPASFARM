@@ -17,6 +17,7 @@ import { Pill, AlertTriangle, CheckCircle2, PackageCheck } from 'lucide-react';
 import { useAuth } from '../../../lib/auth';
 import { supabase } from '../../../lib/supabase';
 import { administerMedicationTreatment, isTreatmentInventoryItem } from '../../../lib/inventoryOperations';
+import { isAnimalActive } from '../../../lib/animalLifecycle';
 import type { Animal, InventoryItem, TreatmentStatus } from '../../../types';
 
 export interface MedicationTreatmentModalProps {
@@ -28,20 +29,20 @@ export interface MedicationTreatmentModalProps {
 }
 
 const TREATMENT_STATUSES: { label: string; value: TreatmentStatus }[] = [
-  { label: 'Kasalukuyang Ginagamot (Under Treatment)', value: 'Kasalukuyang Ginagamot' },
-  { label: 'Kailangan ng Gamot (Medication Needed)', value: 'Kailangan ng Gamot' },
-  { label: 'Tapos na ang Gamot (Completed)', value: 'Tapos na ang Gamot' },
+  { label: 'Ginagamot', value: 'Kasalukuyang Ginagamot' },
+  { label: 'Kailangan ng gamot', value: 'Kailangan ng Gamot' },
+  { label: 'Tapos na', value: 'Tapos na ang Gamot' },
   { label: 'Bantayan (Monitor)', value: 'Bantayan' },
-  { label: 'Hindi pa Nabibigyan (Pending)', value: 'Hindi pa Nabibigyan' },
+  { label: 'Hindi pa nabibigyan', value: 'Hindi pa Nabibigyan' },
 ];
 
 const FREQUENCY_OPTIONS = [
-  { label: 'Isang beses sa isang araw (Once daily)', value: 'Isang beses sa isang araw' },
-  { label: 'Dalawang beses sa isang araw (Twice daily)', value: 'Dalawang beses sa isang araw' },
-  { label: 'Kada 8 oras (Every 8 hours)', value: 'Kada 8 oras' },
-  { label: 'Kada 12 oras (Every 12 hours)', value: 'Kada 12 oras' },
-  { label: 'Isang beses lamang (Single dose)', value: 'Isang beses lamang' },
-  { label: 'Kada linggo (Weekly)', value: 'Kada linggo' },
+  { label: 'Minsan sa isang araw', value: 'Isang beses sa isang araw' },
+  { label: 'Dalawang beses sa isang araw', value: 'Dalawang beses sa isang araw' },
+  { label: 'Kada 8 oras', value: 'Kada 8 oras' },
+  { label: 'Kada 12 oras', value: 'Kada 12 oras' },
+  { label: 'Isang beses lamang', value: 'Isang beses lamang' },
+  { label: 'Kada linggo', value: 'Kada linggo' },
   { label: 'Ayon sa payo ng Beterinaryo', value: 'Ayon sa payo ng Beterinaryo' },
 ];
 
@@ -61,12 +62,12 @@ function mapFarmerFriendlyError(rawError?: string): string {
     lower.includes('42703') ||
     lower.includes('pgrst')
   ) {
-    return 'Nagkaroon ng problema sa database. Pakisubukan muli.';
+    return 'Hindi naitala ang gamutan. Pakisubukan muli.';
   }
   if (lower.includes('naibenta') || lower.includes('sold') || lower.includes('naka-archive') || lower.includes('archived')) {
     return 'Hindi maaaring bigyan ng gamot ang alaga na naibenta na o naka-archive.';
   }
-  return rawError;
+  return 'Hindi naitala ang gamutan. Suriin ang impormasyon at subukan muli.';
 }
 
 export function MedicationTreatmentModal({
@@ -85,7 +86,7 @@ export function MedicationTreatmentModal({
 
   // Data lists
   const [animals, setAnimals] = useState<Animal[]>(() =>
-    initialAnimals ? initialAnimals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold') : []
+    initialAnimals ? initialAnimals.filter(isAnimalActive) : []
   );
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
 
@@ -137,7 +138,7 @@ export function MedicationTreatmentModal({
         // DO NOT query nonexistent columns 'is_sold' or 'status'
         const { data: animalRows, error: animalErr } = await supabase
           .from('animals')
-          .select('id, user_id, tag_id, name, species, breed, health_status, archived')
+          .select('id, user_id, tag_id, name, species, breed, archived, status, is_sold')
           .eq('user_id', user.id)
           .eq('archived', false)
           .order('tag_id', { ascending: true });
@@ -160,8 +161,8 @@ export function MedicationTreatmentModal({
         const soldAnimalIdSet = new Set((salesRows || []).map((s) => s.animal_id));
 
         // Active animals: not archived AND not in animal_sales
-        const activeAnimals = (animalRows || []).filter(
-          (a) => !a.archived && !soldAnimalIdSet.has(a.id)
+        const activeAnimals = (animalRows || []).filter((a) =>
+          isAnimalActive({ ...a, is_sold: Boolean(a.is_sold || soldAnimalIdSet.has(a.id)) })
         ) as Animal[];
 
         // 3. Fetch user's farm inventory
@@ -331,7 +332,7 @@ export function MedicationTreatmentModal({
       open={open}
       onClose={onClose}
       title="Bigyan ng Gamot / Gamit mula sa Imbentaryo"
-      subtitle="Direktang konektado sa Farm Inventory — awtomatikong mababawas ang stock"
+      subtitle="Direktang konektado sa mga pangunahing pangangailangan ng alaga — awtomatikong mababawas ang stock"
       size="md"
     >
       <form
@@ -391,14 +392,14 @@ export function MedicationTreatmentModal({
           disabled={Boolean(preselectedAnimalId) || loading || fetching}
           helperText={
             selectedAnimal
-              ? `Napili: ${selectedAnimal.tag_id} ${selectedAnimal.name ? `(${selectedAnimal.name})` : ''} — Kalusugan: ${selectedAnimal.health_status || 'Healthy'}`
+              ? `Napili: ${selectedAnimal.tag_id} ${selectedAnimal.name ? `(${selectedAnimal.name})` : ''}`
               : 'Piliin ang kambing o tupa na gagamutin'
           }
         >
           <option value="">-- Piliin ang kambing o tupa --</option>
           {animals.length === 0 ? (
             <option value="" disabled>
-              Walang aktibong kambing o tupa na available
+              Walang aktibong kambing o tupa
             </option>
           ) : (
             animals.map((a) => (
@@ -411,15 +412,15 @@ export function MedicationTreatmentModal({
 
         {/* 2. Medicine Selection from Farm Inventory */}
         <Select
-          label="Gamot / Item mula sa Imbentaryo *"
+          label="Pumili ng gamot"
           required
           value={selectedInventoryId}
           onChange={(e) => setSelectedInventoryId(e.target.value)}
           disabled={loading || fetching}
           helperText={
             inventoryItems.length === 0
-              ? 'Walang nakatalang gamot sa imbentaryo. Magdagdag muna sa Farm Inventory.'
-              : 'Mula sa iyong opisyal na Farm Inventory'
+              ? 'Wala pang gamot sa imbentaryo. Magdagdag muna ng gamot.'
+              : 'Pipili mula sa imbentaryo ng bukid'
           }
         >
           <option value="">-- Piliin ang gamot mula sa imbentaryo --</option>
@@ -433,7 +434,7 @@ export function MedicationTreatmentModal({
               const isOut = qty <= 0;
               return (
                 <option key={item.id} value={item.id} disabled={isOut}>
-                  {item.name} ({item.category}) — {isOut ? `0 ${item.unit} available (Walang Stock)` : `${qty} ${item.unit} available`}
+                  {item.name} ({item.category}) — {isOut ? `Ubos na (${item.unit})` : `${qty} ${item.unit}`}
                 </option>
               );
             })
@@ -458,7 +459,7 @@ export function MedicationTreatmentModal({
             }}
           >
             <PackageCheck size={16} color="#64748B" />
-            <span>Pakipili ang gamot mula sa imbentaryo upang makita ang kasalukuyang stock.</span>
+            <span>Piliin ang gamot para makita kung ilan ang natitira.</span>
           </div>
         ) : (
           <>
@@ -469,7 +470,7 @@ export function MedicationTreatmentModal({
               }}
             >
               <div className="stat-pill">
-                <span className="stat-label">Available Stock</span>
+                <span className="stat-label">Natitira</span>
                 <span className="stat-value" style={{ color: isOutOfStock ? '#EF4444' : '#166534' }}>
                   {availableStock} {selectedItem.unit}
                 </span>
@@ -483,7 +484,7 @@ export function MedicationTreatmentModal({
               </div>
 
               <div className="stat-pill">
-                <span className="stat-label">Matitira</span>
+                <span className="stat-label">Matitira pagkatapos</span>
                 <span
                   className="stat-value"
                   style={{
@@ -513,7 +514,7 @@ export function MedicationTreatmentModal({
               >
                 <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                 <span>
-                  Hindi sapat ang stock! Available: {availableStock} {selectedItem.unit} | Gagamitin: {requestedQty} {selectedItem.unit} (Kulang ng {(requestedQty - availableStock).toFixed(2)} {selectedItem.unit}).
+                  Kulang ang gamot: {availableStock} {selectedItem.unit} na lang ang natitira.
                 </span>
               </div>
             )}
@@ -523,7 +524,7 @@ export function MedicationTreatmentModal({
         {/* 4. Dami & Unit (Compact 2-Column Grid on Mobile) */}
         <div className="modal-form-grid-2">
           <NumberInput
-            label="Dami (Quantity)"
+            label="Dami ng gagamitin"
             required
             min="0.01"
             step="any"
@@ -534,7 +535,7 @@ export function MedicationTreatmentModal({
           />
 
           <Input
-            label="Unit (Mula sa Imbentaryo)"
+            label="Yunit"
             value={selectedItem ? selectedItem.unit : '--'}
             disabled
             readOnly
@@ -544,7 +545,7 @@ export function MedicationTreatmentModal({
 
         {/* 5. Katayuan ng Gamot (Treatment Status) */}
         <Select
-          label="Katayuan ng Gamot (Status)"
+          label="Kalagayan ng gamutan"
           required
           value={status}
           onChange={(e) => setStatus(e.target.value as TreatmentStatus)}
@@ -557,66 +558,66 @@ export function MedicationTreatmentModal({
           ))}
         </Select>
 
-        {/* 6. Dosis & Dalas */}
-        <div className="modal-form-grid-2">
-          <Input
-            label="Dosis (Dosage)"
-            value={dosage}
-            onChange={(e) => setDosage(e.target.value)}
-            placeholder={selectedItem ? `Hal. ${quantity || '1'} ${selectedItem.unit}` : 'Hal. 10 ml'}
-            disabled={loading}
-          />
-
-          <Select
-            label="Dalas (Frequency)"
-            value={frequency}
-            onChange={(e) => setFrequency(e.target.value)}
-            disabled={loading}
-          >
-            {FREQUENCY_OPTIONS.map((freq) => (
-              <option key={freq.value} value={freq.value}>
-                {freq.label}
-              </option>
-            ))}
-          </Select>
-        </div>
-
-        {/* 7. Petsa ng Simula & Susunod na Gamot */}
-        <div className="modal-form-grid-2">
-          <DateInput
-            label="Petsa ng Simula"
-            required
-            value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            disabled={loading}
-          />
-
-          <DateInput
-            label="Susunod na Gamot / Pagtatapos"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            disabled={loading}
-          />
-        </div>
-
-        {/* 8. Dahilan / Sintomas */}
-        <Input
-          label="Dahilan / Sintomas (Reason / Symptoms)"
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder="Hal. Lagnat, sipon, regular na purga"
+        <DateInput
+          label="Petsa ng pagbibigay"
+          required
+          value={startDate}
+          onChange={(e) => setStartDate(e.target.value)}
           disabled={loading}
         />
 
-        {/* 9. Mga Tala (Notes) */}
-        <Textarea
-          label="Mga Tala (Notes / Instructions)"
-          rows={2}
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Iba pang tagubilin o obserbasyon sa alaga..."
-          disabled={loading}
-        />
+        {/* Mga opsyonal na detalye ng gamutan */}
+        <details className="farmer-form-more">
+          <summary>Iba pang detalye (opsyonal)</summary>
+          <div className="farmer-form-more-content">
+            <div className="modal-form-grid-2">
+              <Input
+                label="Dosis"
+                value={dosage}
+                onChange={(e) => setDosage(e.target.value)}
+                placeholder={selectedItem ? `Hal. ${quantity || '1'} ${selectedItem.unit}` : 'Hal. 10 ml'}
+                disabled={loading}
+              />
+
+              <Select
+                label="Dalas ng pagbigay"
+                value={frequency}
+                onChange={(e) => setFrequency(e.target.value)}
+                disabled={loading}
+              >
+                {FREQUENCY_OPTIONS.map((freq) => (
+                  <option key={freq.value} value={freq.value}>
+                    {freq.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <DateInput
+              label="Petsa ng susunod na gamot o pagtatapos"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              disabled={loading}
+            />
+
+            <Input
+              label="Dahilan o sintomas"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Hal. lagnat, sipon, regular na purga"
+              disabled={loading}
+            />
+
+            <Textarea
+              label="Tala o tagubilin"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Iba pang tagubilin o obserbasyon sa alaga..."
+              disabled={loading}
+            />
+          </div>
+        </details>
 
         {/* Modal Actions Footer */}
         <div

@@ -395,9 +395,14 @@ export async function createAnimalWithInitialWeight(
   const weightResult = await recordInitialAnimalWeight(createdAnimal, Number(initialWeightKg));
 
   if (!weightResult.success) {
-    // Transaction compensation / rollback: remove animal if initial weight creation fails
+    // Preserve the failed setup for auditability while keeping it out of the active herd.
     try {
-      await supabase.from('animals').delete().eq('id', createdAnimal.id).eq('user_id', createdAnimal.user_id);
+      await supabase.from('animals').update({
+        archived: true,
+        archived_at: new Date().toISOString(),
+        archived_by: createdAnimal.user_id,
+        archive_reason: 'Initial weight setup did not complete.',
+      }).eq('id', createdAnimal.id).eq('user_id', createdAnimal.user_id);
     } catch (cleanupErr) {
       console.error('Failed rollback of animal after weight creation failure:', cleanupErr);
     }

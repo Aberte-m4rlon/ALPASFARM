@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Moon,
   Sun,
@@ -21,6 +21,7 @@ import { useNotifications } from '../../context/NotificationContext';
 import { useTheme } from '../../context/ThemeContext';
 import { AlpasFarmLogo } from '../common/AlpasFarmLogo';
 import { InstallButton } from '../pwa';
+import { isAnimalActive } from '../../lib/animalLifecycle';
 import type { Animal, InventoryItem, Vaccination, BreedingRecord, Notification } from '../../types';
 
 export interface SearchResult {
@@ -33,6 +34,7 @@ export interface SearchResult {
 export interface AppHeaderProps {
   title: string;
   subtitle?: string;
+  showPageTitle?: boolean;
   onOpenMobileNav?: () => void;
   user: any;
   role: string | null;
@@ -48,6 +50,7 @@ export interface AppHeaderProps {
 export function AppHeader({
   title,
   subtitle,
+  showPageTitle = true,
   onOpenMobileNav,
   user,
   role,
@@ -58,6 +61,7 @@ export function AppHeader({
   breedingRecords = [],
 }: AppHeaderProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     notifications,
     unreadCount,
@@ -81,7 +85,7 @@ export function AppHeader({
 
   // ── Search logic ──────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!searchQuery.trim() || searchQuery.length < 2) {
+    if (!searchQuery.trim() || (searchQuery.trim().length < 2 && !/^\d+$/.test(searchQuery.trim()))) {
       setSearchResults([]);
       setSearchOpen(false);
       return;
@@ -89,14 +93,21 @@ export function AppHeader({
     const q = searchQuery.toLowerCase();
     const results: SearchResult[] = [];
 
-    animals
-      .filter((a) => !a.archived)
-      .filter((a) => a.name.toLowerCase().includes(q) || a.tag_id.toLowerCase().includes(q) || (a.breed ?? '').toLowerCase().includes(q))
+    const activeAnimals = animals.filter(isAnimalActive);
+    const exactNumberMatches = /^\d+$/.test(q)
+      ? activeAnimals.filter((animal) => String(animal.eartag_number ?? '') === String(Number(q)))
+      : [];
+    const matchingAnimals = exactNumberMatches.length > 0
+      ? exactNumberMatches
+      : activeAnimals.filter((a) => String(a.eartag_number ?? '') === q || a.name.toLowerCase().includes(q) || a.tag_id.toLowerCase().includes(q) || (a.breed ?? '').toLowerCase().includes(q));
+
+    matchingAnimals
+      .sort((a, b) => Number(String(b.eartag_number ?? '') === q) - Number(String(a.eartag_number ?? '') === q))
       .slice(0, 5)
       .forEach((a) =>
         results.push({
           type: 'Kambing at Tupa',
-          label: `${a.name} — ${a.tag_id}`,
+          label: `${a.eartag_number != null ? `Eartag ${a.eartag_number}` : ''} — ${a.name}`,
           sub: `${a.species === 'Goat' ? 'Kambing' : 'Tupa'} · ${a.breed ?? 'Walang lahi'}`,
           link: `/animals/${a.id}`,
         })
@@ -107,7 +118,7 @@ export function AppHeader({
       .slice(0, 3)
       .forEach((i) =>
         results.push({
-          type: 'Mga Gamit at Stock',
+          type: 'Gamot at Gamit',
           label: i.name,
           sub: `${i.category} · ${i.quantity} ${i.unit}`,
           link: '/inventory',
@@ -144,9 +155,9 @@ export function AppHeader({
     setSearchOpen(results.length > 0);
   }, [searchQuery, animals, inventory, vaccinations, breedingRecords]);
 
-  // ── Close dropdowns on outside click ─────────────────────────────────────
+  // ── Close dropdowns on outside tap/click or Escape ────────────────────────
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
+    const pointerHandler = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
         searchRef.current && !searchRef.current.contains(target) &&
@@ -157,9 +168,27 @@ export function AppHeader({
       if (profileRef.current && !profileRef.current.contains(target)) setProfileOpen(false);
       if (notifRef.current   && !notifRef.current.contains(target))   setNotifOpen(false);
     };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    const keyHandler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setProfileOpen(false);
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', pointerHandler);
+    document.addEventListener('keydown', keyHandler);
+    return () => {
+      document.removeEventListener('pointerdown', pointerHandler);
+      document.removeEventListener('keydown', keyHandler);
+    };
   }, []);
+
+  // Menus should never stay open after navigating to another page.
+  useEffect(() => {
+    setSearchOpen(false);
+    setProfileOpen(false);
+    setNotifOpen(false);
+  }, [location.pathname]);
 
   const handleSignOut = async () => {
     setProfileOpen(false);
@@ -252,10 +281,10 @@ export function AppHeader({
         </div>
 
         {/* ── 2. Page Title Section ── */}
-        <div className="page-title-section">
+        {showPageTitle && <div className="page-title-section">
           <h1 className="topbar-title">{title}</h1>
           {subtitle && <p className="topbar-sub">{subtitle}</p>}
-        </div>
+        </div>}
 
         {/* ── 3. Search Section: Flexible Non-Clipping Search (Desktop Only) ── */}
         <div className="search-section desktop-search-only" ref={searchRef}>
@@ -307,25 +336,28 @@ export function AppHeader({
           <button
             type="button"
             className="topbar-icon-btn notif-bell-btn"
-            onClick={() => setNotifOpen(!notifOpen)}
-            aria-label={`Notifications ${unreadCount > 0 ? `(${unreadCount} unread)` : ''}`}
-            title="Notifications"
+            onClick={() => setNotifOpen((open) => !open)}
+            aria-label={unreadCount > 0 ? `Mga paalala, may kailangang tingnan` : 'Mga paalala'}
+            aria-haspopup="dialog"
+            aria-expanded={notifOpen}
+            aria-controls="notification-dropdown"
+            title="Mga paalala"
           >
             <Bell size={19} />
             {unreadCount > 0 && (
-              <span className="notif-badge">
+              <span className="notif-badge" aria-hidden="true">
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}
           </button>
 
           {notifOpen && (
-            <div className="profile-dropdown notif-dropdown">
+            <div id="notification-dropdown" className="profile-dropdown notif-dropdown" role="dialog" aria-label="Mga Paalala">
               <div className="pd-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px' }}>
                 <div>
                   <p style={{ fontWeight: 700, fontSize: 13.5, margin: 0, color: 'var(--color-text-primary)' }}>Mga Paalala</p>
                   <span style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-                    {unreadCount > 0 ? `${unreadCount} bago` : 'Walang bagong paalala'}
+                    {unreadCount > 0 ? 'May bagong paalala' : 'Walang bagong paalala'}
                   </span>
                 </div>
                 {unreadCount > 0 && (
@@ -346,13 +378,14 @@ export function AppHeader({
               <div style={{ maxHeight: 360, overflowY: 'auto' }}>
                 {notifications.length === 0 && (
                   <div className="search-empty" style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: 13 }}>
-                    Wala pang alerts.
+                    Wala pang paalala.
                   </div>
                 )}
                 {notifications.slice(0, 10).map((n) => {
                   const isUnread = !n.read && !n.is_read;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={n.id}
                       className={`pd-item notif-dropdown-item ${isUnread ? 'notif-item-unread' : 'notif-item-read'}`}
                       style={{
@@ -427,11 +460,12 @@ export function AppHeader({
                           {n.description || n.message}
                         </span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
-              <div
+              <button
+                type="button"
                 className="pd-item"
                 style={{
                   justifyContent: 'center',
@@ -444,12 +478,12 @@ export function AppHeader({
                   cursor: 'pointer',
                 }}
                 onClick={() => {
-                  navigate('/notifications');
+                  navigate('/daily-alerts');
                   setNotifOpen(false);
                 }}
               >
                 Tingnan ang lahat ng paalala
-              </div>
+              </button>
             </div>
           )}
         </div>

@@ -226,19 +226,16 @@ export function AuthPage() {
     navigate(defaultRouteForRole(role), { replace: true });
   };
 
-  // ── Google Sign In (Gmail 1-Click via Firebase) ────────────────────────────
+  // ── Google Sign In (Supabase redirects to Google and returns a DB session) ─
   const handleGoogleSignIn = async () => {
     if (loading) return;
     setError(null);
     setLoading(true);
     const { error: err } = await signInWithGoogle();
-    setLoading(false);
     if (err) {
+      setLoading(false);
       setError(err);
-      return;
     }
-    toast.success('Magandang araw! Matagumpay na nag-sign in gamit ang Google.');
-    navigate(defaultRouteForRole(role || 'farm_manager'), { replace: true });
   };
 
   // ── Forgot Password Request ─────────────────────────────────────────────────

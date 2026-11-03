@@ -15,10 +15,34 @@ import {
   signInWithFirebase,
   verifyFirebaseEmailLinkOrCode,
   checkFirebaseIncomingEmailLink,
-  signInWithGoogleFirebase,
   sendFirebasePasswordReset,
 } from './firebaseEmailAuth';
 import { onAuthStateChanged } from 'firebase/auth';
+import { recordAuthenticationActivity } from './authActivity';
+
+const GOOGLE_PROVIDER_SETUP_MESSAGE = 'Hindi pa naka-enable ang Google sign-in sa Supabase. Sa Authentication > Sign In / Providers, i-enable ang Google at idagdag ang OAuth Client ID at Secret. Sa Google Cloud, gamitin ang Supabase callback URL na https://hhhagfydxhetspmudyrl.supabase.co/auth/v1/callback. Naka-configure na ang app redirect na https://alpasfarm.site/dashboard.';
+
+async function getGoogleProviderSetupError(): Promise<string | null> {
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://hhhagfydxhetspmudyrl.supabase.co';
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!anonKey) {
+    return 'Hindi naka-configure ang Supabase para sa Google sign-in. Gamitin muna ang email at password o kontakin ang administrator.';
+  }
+
+  try {
+    const response = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/settings`, {
+      headers: { apikey: anonKey },
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      return 'Hindi masuri ang Google sign-in configuration ng Supabase. Subukan muli o gamitin muna ang email at password.';
+    }
+    const settings = await response.json() as { external?: { google?: unknown } };
+    return settings.external?.google === true ? null : GOOGLE_PROVIDER_SETUP_MESSAGE;
+  } catch {
+    return 'Hindi makakonekta sa Supabase para masuri ang Google sign-in. Suriin ang internet at subukan muli, o gamitin muna ang email at password.';
+  }
+}
 
 // ─── Role definitions ─────────────────────────────────────────────────────────
 export type UserRole = 'super_admin' | 'system_admin' | 'farm_manager';
@@ -316,8 +340,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (mounted) setLoading(false);
       });
 
-    const { data: sub } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange(async (event, newSession) => {
       if (!mounted) return;
+      if (event === 'SIGNED_IN' && newSession?.access_token) {
+        void recordAuthenticationActivity(newSession.access_token, 'login');
+      }
       if (newSession) {
         setSession(newSession);
         if (newSession?.user) {
@@ -411,8 +438,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             farm_name: farmName,
             target_weight_kg: 40,
             gestation_days: 150,
-            temp_critical: 40,
-            heart_rate_high: 90,
             expiry_warning_days: 15,
             vaccine_due_days: 30,
             breeding_min_age_months: 8,
@@ -563,8 +588,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               farm_name: extraData.farmName,
               target_weight_kg: 40,
               gestation_days: 150,
-              temp_critical: 40,
-              heart_rate_high: 90,
               expiry_warning_days: 15,
               vaccine_due_days: 30,
               breeding_min_age_months: 8,
@@ -725,8 +748,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             farm_name: farmName,
             target_weight_kg: 40,
             gestation_days: 150,
-            temp_critical: 40,
-            heart_rate_high: 90,
             expiry_warning_days: 15,
             vaccine_due_days: 30,
             breeding_min_age_months: 8,
@@ -817,44 +838,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // ── Sign In With Google (Firebase 1-Click Gmail) ────────────────────────────
+  // ── Sign In With Google through Supabase so farm records use an Auth UUID ──
   const signInWithGoogle = async (): Promise<{ error: string | null }> => {
     try {
-      const fbRes = await signInWithGoogleFirebase();
-      if (fbRes.success && fbRes.user) {
-        const user = fbRes.user;
-        const p = await fetchProfile(user.uid, user.email);
+      const setupError = await getGoogleProviderSetupError();
+      if (setupError) return { error: setupError };
 
-        try {
-          await supabase.from('profiles').upsert({
-            id: user.uid,
-            role: p.role || 'farm_manager',
-            full_name: user.displayName || p.full_name || 'Farm Manager',
-            email: user.email,
-            is_active: true,
-          }, { onConflict: 'id' });
-        } catch {}
-
-        setProfile(p);
-        return { error: null };
-      }
-
-      // If Firebase Google Sign-in is disabled in Console, try Supabase OAuth as fallback
-      if (fbRes.error && (fbRes.error.includes('Firebase Console') || fbRes.error.includes('operation-not-allowed'))) {
-        try {
-          const { error: sbErr } = await supabase.auth.signInWithOAuth({
-            provider: 'google',
-            options: {
-              redirectTo: `${window.location.origin}/dashboard`,
-            },
-          });
-          if (!sbErr) {
-            return { error: null };
-          }
-        } catch {}
-      }
-
-      return { error: fbRes.error || 'Nabigo ang Google sign-in.' };
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/dashboard`,
+        },
+      });
+      return { error: error?.message ?? null };
     } catch (err: any) {
       return { error: err?.message || 'Nabigo ang Google sign-in.' };
     }
@@ -862,6 +858,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // ── Sign out ─────────────────────────────────────────────────────────────────
   const signOut = async () => {
+    const token = session?.access_token;
+    if (token) await recordAuthenticationActivity(token, 'logout');
     localStorage.removeItem('alpas_phone_user');
     setProfile(null);
     setSession(null);

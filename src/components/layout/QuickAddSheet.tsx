@@ -3,13 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import {
   X,
   PlusCircle,
-  Scale,
   DollarSign,
   Syringe,
   Package,
   Heart,
   Camera,
-  QrCode,
   ArrowRight,
 } from 'lucide-react';
 import { GoatIcon } from './GoatIcon';
@@ -97,7 +95,7 @@ export function QuickAddSheet({ isOpen, onClose }: QuickAddSheetProps) {
     {
       id: 'add-inventory',
       title: 'Magdagdag ng Stock',
-      subtitle: 'Magdagdag ng pakain, gamot, o gamit sa bukid',
+      subtitle: 'Magdagdag ng gamot, bakuna, o pangunahing pangangailangan ng alaga',
       icon: <Package size={22} color="#238B45" strokeWidth={2.2} />,
       to: '/inventory?action=add',
       color: '#238B45',
@@ -109,6 +107,15 @@ export function QuickAddSheet({ isOpen, onClose }: QuickAddSheetProps) {
       subtitle: 'Itala ang pagtatalik o inaasahang panganganak',
       icon: <Heart size={22} color="#238B45" strokeWidth={2.2} />,
       to: '/breeding?action=add',
+      color: '#238B45',
+      bgColor: '#EAF6ED',
+    },
+    {
+      id: 'record-treatment',
+      title: 'Mag-record ng Gamutan',
+      subtitle: 'Itala ang gamot at treatment para sa alaga',
+      icon: <PlusCircle size={22} color="#238B45" strokeWidth={2.2} />,
+      to: '/treatments?action=add',
       color: '#238B45',
       bgColor: '#EAF6ED',
     },

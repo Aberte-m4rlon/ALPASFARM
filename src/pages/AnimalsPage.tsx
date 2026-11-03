@@ -10,26 +10,57 @@ import { Button } from '../components/ui/Button';
 import { Input, Select, FormField } from '../components/ui/Input';
 import { Card, CardContent } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
-import { AnimalHealthBadge } from '../components/domain/animals/AnimalHealthBadge';
 import { ComboBox } from '../components/ComboBox';
-import { FilterToolbar, FilterSearch, FilterSelect, FilterToggle } from '../components/FilterToolbar';
+import { FilterToolbar, FilterSearch, FilterSelect } from '../components/FilterToolbar';
 import { Icons } from '../lib/icons';
-import { Plus, Pencil, Trash2, Eye, Archive, RotateCcw, QrCode, Download, Printer, CheckCircle2, Sparkles, Tag, Layers, PawPrint, Baby } from 'lucide-react';
+import { Plus, Pencil, Eye, Archive, RotateCcw, QrCode, Download, Printer, Layers, PawPrint } from 'lucide-react';
 import { ageLabel } from '../lib/analytics';
-import { getBreedsForSpecies, COLOR_MARKINGS } from '../lib/farmDefaults';
+import { getBreedsForSpecies } from '../lib/farmDefaults';
 import { generateNextAnimalId, fetchNextUniqueAnimalId, insertAnimalWithUniqueRetry, createAnimalWithInitialWeight } from '../lib/animalId';
 import QRCode from 'qrcode';
 import type { Animal, Species, Sex } from '../types';
 import { buildAnimalQrPayload } from '../lib/animalQr';
+import { isAnimalActive, isAnimalDeceased } from '../lib/animalLifecycle';
+
+const normalizeEartagNumber = (value: string | number | null | undefined): number | null => {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!/^[0-9]{1,6}$/.test(raw)) return null;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  return parsed;
+};
+
+const parseEartagNumberFromAnimal = (animal: Pick<Animal, 'eartag_number' | 'tag_id'> | null | undefined): number | null => {
+  if (!animal) return null;
+  const direct = normalizeEartagNumber(animal.eartag_number);
+  return direct;
+};
+
+const getNextEartagNumber = (animals: Animal[]) => {
+  const used = new Set<number>();
+  animals.filter((animal) => !animal.archived && !animal.is_sold && !['sold', 'deceased', 'transferred'].includes((animal.status ?? '').toLowerCase())).forEach((animal) => {
+    const parsed = parseEartagNumberFromAnimal(animal);
+    if (parsed !== null) {
+      used.add(parsed);
+    }
+  });
+
+  let candidate = 1;
+  while (used.has(candidate)) {
+    candidate += 1;
+  }
+  return candidate;
+};
 
 const emptyForm = {
   tag_id: '',
+  eartag_number: '',
   name: '',
   species: 'Goat' as Species,
   breed: '',
   sex: 'Female' as Sex,
   date_of_birth: '',
-  color_markings: '',
   weight_kg: '',
   notes: '',
 };
@@ -53,9 +84,7 @@ export function AnimalsPage() {
 
   // Filters
   const [fSpecies, setFSpecies] = useState('All');
-  const [fSex, setFSex] = useState('All');
-  const [fHealth, setFHealth] = useState('All');
-  const [fStatus, setFStatus] = useState<'Active' | 'Sold' | 'All'>('Active');
+  const [fStatus, setFStatus] = useState<'Active' | 'Sold' | 'Deceased' | 'All'>('Active');
   const [search, setSearch] = useState('');
 
   const soldAnimalIds = useMemo(() => {
@@ -63,63 +92,71 @@ export function AnimalsPage() {
   }, [farmData.sales]);
 
   const filtered = useMemo(() => {
-    return farmData.animals
+    const eligible = farmData.animals
       .filter((a) => {
         const isSold = soldAnimalIds.has(a.id) || a.status === 'Sold' || a.is_sold;
         if (fStatus === 'Active') {
-          return !a.archived && !isSold;
+          return isAnimalActive({ ...a, is_sold: Boolean(isSold) });
         }
         if (fStatus === 'Sold') {
           return isSold;
         }
+        if (fStatus === 'Deceased') {
+          return isAnimalDeceased(a) && !isSold;
+        }
         return true; // 'All'
       })
-      .filter((a) => fSpecies === 'All' || a.species === fSpecies)
-      .filter((a) => fSex === 'All' || a.sex === fSex)
-      .filter((a) => fHealth === 'All' || a.health_status === fHealth)
-      .filter(
-        (a) =>
-          !search ||
-          a.name.toLowerCase().includes(search.toLowerCase()) ||
-          a.tag_id.toLowerCase().includes(search.toLowerCase()) ||
-          (a.breed ?? '').toLowerCase().includes(search.toLowerCase())
-      );
-  }, [farmData.animals, soldAnimalIds, fStatus, fSpecies, fSex, fHealth, search]);
+      .filter((a) => fSpecies === 'All' || a.species === fSpecies);
+    const normalizedSearch = search.trim().toLowerCase();
+    const exactNumberMatches = /^[0-9]+$/.test(normalizedSearch)
+      ? eligible.filter((animal) => String(animal.eartag_number ?? '') === String(Number(normalizedSearch)))
+      : [];
+    const matches = exactNumberMatches.length > 0
+      ? exactNumberMatches
+      : eligible.filter((a) =>
+          !normalizedSearch ||
+          a.name.toLowerCase().includes(normalizedSearch) ||
+          String(a.eartag_number ?? '').toLowerCase().includes(normalizedSearch) ||
+          a.tag_id.toLowerCase().includes(normalizedSearch) ||
+          (a.breed ?? '').toLowerCase().includes(normalizedSearch)
+        );
+    return matches.sort((a, b) => Number(String(b.eartag_number ?? '') === String(Number(normalizedSearch))) - Number(String(a.eartag_number ?? '') === String(Number(normalizedSearch))));
+  }, [farmData.animals, soldAnimalIds, fStatus, fSpecies, search]);
+
+  const animalsNeedingAttention = new Set(
+    farmData.healthAlerts
+      .filter((alert) => !alert.is_resolved && alert.severity !== 'info')
+      .map((alert) => alert.animal_id),
+  );
+  const animalsNeedingMedicine = new Set(
+    farmData.treatmentRecords
+      .filter((record) => record.status === 'Scheduled' || record.status === 'Ongoing')
+      .map((record) => record.animal_id),
+  );
 
   const animalStats = useMemo(() => {
-    const active = farmData.animals.filter((a) => !a.archived && !a.is_sold && a.status !== 'Sold');
+    const active = farmData.animals.filter((a) => isAnimalActive({ ...a, is_sold: Boolean(soldAnimalIds.has(a.id) || a.is_sold) }));
     const goats = active.filter((a) => a.species === 'Goat').length;
     const sheep = active.filter((a) => a.species === 'Sheep').length;
-    const males = active.filter((a) => a.sex === 'Male').length;
-    const females = active.filter((a) => a.sex === 'Female').length;
-    const young = active.filter((a) => {
-      if ((a as any).age_category === 'Young') return true;
-      if (a.date_of_birth) {
-        const ageYears = (Date.now() - new Date(a.date_of_birth).getTime()) / (365.25 * 24 * 3600 * 1000);
-        return ageYears < 1;
-      }
-      return false;
-    }).length;
     return {
       total: active.length,
       goats,
       sheep,
-      males,
-      females,
-      young,
     };
-  }, [farmData.animals]);
+  }, [farmData.animals, soldAnimalIds]);
 
   const openAdd = (prefSpecies?: Species | unknown) => {
     const targetSpecies: Species = (typeof prefSpecies === 'string' && (prefSpecies === 'Goat' || prefSpecies === 'Sheep'))
       ? prefSpecies
       : 'Goat';
     const nextId = generateNextAnimalId(targetSpecies, farmData.animals);
+    const nextEartagNumber = getNextEartagNumber(farmData.animals);
     setEditing(null);
     setForm({
       ...emptyForm,
       species: targetSpecies,
       tag_id: nextId,
+      eartag_number: String(nextEartagNumber),
     });
     setErrors({});
     setModalOpen(true);
@@ -145,10 +182,12 @@ export function AnimalsPage() {
   const handleSpeciesChange = (newSpecies: Species) => {
     if (!editing) {
       const nextId = generateNextAnimalId(newSpecies, farmData.animals);
+      const nextEartagNumber = getNextEartagNumber(farmData.animals);
       setForm((prev) => ({
         ...prev,
         species: newSpecies,
         tag_id: nextId,
+        eartag_number: String(nextEartagNumber),
       }));
       fetchNextUniqueAnimalId(newSpecies, user?.id).then((freshId) => {
         setForm((prev) => (prev.species === newSpecies ? { ...prev, tag_id: freshId } : prev));
@@ -162,12 +201,12 @@ export function AnimalsPage() {
     setEditing(a);
     setForm({
       tag_id: a.tag_id,
+      eartag_number: parseEartagNumberFromAnimal(a) !== null ? String(parseEartagNumberFromAnimal(a)) : '',
       name: a.name,
       species: a.species,
       breed: a.breed ?? '',
       sex: a.sex,
       date_of_birth: a.date_of_birth ?? '',
-      color_markings: a.color_markings ?? '',
       weight_kg: a.weight_kg ? String(a.weight_kg) : '',
       notes: a.notes ?? '',
     });
@@ -177,7 +216,23 @@ export function AnimalsPage() {
 
   const validate = () => {
     const e: Record<string, string> = {};
-    if (!form.tag_id.trim()) e.tag_id = 'Kailangan ang Animal ID.';
+    if (!form.tag_id.trim()) e.tag_id = 'Hindi mabuo ang tag ng hayop. Subukang muli.';
+    const normalizedEartagNumber = normalizeEartagNumber(form.eartag_number);
+    if (normalizedEartagNumber === null) {
+      e.eartag_number = 'Kailangan ang numero ng eartag. Hal. 1, 9, 10, 25.';
+    } else {
+      const duplicate = farmData.animals.some((animal) => {
+        if (animal.id === editing?.id || animal.user_id !== user?.id) {
+          return false;
+        }
+        const animalEartagNumber = parseEartagNumberFromAnimal(animal);
+        return !animal.archived && !animal.is_sold && !['sold', 'deceased', 'transferred'].includes((animal.status ?? '').toLowerCase())
+          && animalEartagNumber !== null && animalEartagNumber === normalizedEartagNumber;
+      });
+      if (duplicate) {
+        e.eartag_number = 'Mayroon nang aktibong hayop sa iyong bukid na may parehong numero ng eartag.';
+      }
+    }
     if (!form.name.trim()) e.name = form.species === 'Sheep' ? 'Kailangan ang pangalan ng tupa.' : 'Kailangan ang pangalan ng kambing.';
     if (!form.species) e.species = 'Kailangan piliin ang species.';
     if (!form.sex) e.sex = 'Kailangan piliin ang kasarian.';
@@ -200,15 +255,16 @@ export function AnimalsPage() {
       form.weight_kg !== '' && form.weight_kg !== null && form.weight_kg !== undefined && Number(form.weight_kg) > 0
         ? Number(form.weight_kg)
         : null;
+    const eartagNumber = normalizeEartagNumber(form.eartag_number);
 
     const payload = {
       tag_id: form.tag_id.trim(),
+      eartag_number: eartagNumber,
       name: form.name.trim(),
       species: form.species,
       breed: form.breed.trim() || null,
       sex: form.sex,
       date_of_birth: form.date_of_birth || null,
-      color_markings: form.color_markings.trim() || null,
       weight_kg: parsedWeight,
       notes: form.notes.trim() || null,
     };
@@ -256,9 +312,14 @@ export function AnimalsPage() {
       }
       setModalOpen(false);
       farmData.refresh();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Hindi na-record ang unang timbang. Pakisubukan muli.';
-      toast(msg, 'danger');
+    } catch (error) {
+      const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
+      if (/eartag_number|idx_animals_user_eartag_number_unique_active/i.test(message)) {
+        setErrors((current) => ({ ...current, eartag_number: 'May aktibong hayop na sa bukid mo na gumagamit ng numerong ito.' }));
+        toast('Hindi na-save: ginagamit na ng ibang aktibong hayop ang eartag number na ito.', 'danger');
+      } else {
+        toast('Hindi na-save ang alaga. Pakisuri ang impormasyon at subukan muli.', 'danger');
+      }
     } finally {
       setSaving(false);
     }
@@ -266,8 +327,18 @@ export function AnimalsPage() {
 
   const handleArchive = async (a: Animal) => {
     if (!user) return;
+    if (!a.archived) {
+      setConfirmDelete(a);
+      return;
+    }
     try {
-      let query = supabase.from('animals').update({ archived: !a.archived }).eq('id', a.id);
+      const archived = !a.archived;
+      let query = supabase.from('animals').update({
+        archived,
+        archived_at: archived ? new Date().toISOString() : null,
+        archived_by: archived ? user.id : null,
+        archive_reason: null,
+      }).eq('id', a.id);
       if (!isSuperAdmin) {
         query = query.eq('user_id', user.id);
       }
@@ -283,17 +354,21 @@ export function AnimalsPage() {
   const handleDelete = async () => {
     if (!confirmDelete || !user) return;
     try {
-      let query = supabase.from('animals').delete().eq('id', confirmDelete.id);
+      let query = supabase.from('animals').update({
+        archived: true,
+        archived_at: new Date().toISOString(),
+        archived_by: user.id,
+      }).eq('id', confirmDelete.id);
       if (!isSuperAdmin) {
         query = query.eq('user_id', user.id);
       }
       const { error } = await query;
       if (error) throw error;
-      toast('Matagumpay na na-delete ang record.', 'success');
+      toast('In-archive ang alaga. Maaari itong ibalik mula sa Archived Records.', 'success');
       setConfirmDelete(null);
       farmData.refresh();
     } catch {
-      toast('Hindi mai-delete ang alaga. Pakisubukan muli.', 'danger');
+      toast('Hindi mai-archive ang alaga. Pakisubukan muli.', 'danger');
     }
   };
 
@@ -310,9 +385,9 @@ export function AnimalsPage() {
       link.href = dataUrl;
       link.download = `qr-${qrAnimal.tag_id}.png`;
       link.click();
-      toast('QR code downloaded.', 'success');
+      toast('Na-download ang QR code.', 'success');
     } catch {
-      toast('Unable to generate QR code.', 'danger');
+      toast('Hindi magawa ang QR code. Pakisubukan muli.', 'danger');
     }
   };
 
@@ -327,7 +402,7 @@ export function AnimalsPage() {
         <body style="text-align:center;padding:40px;font-family:sans-serif">
           <h2>${qrAnimal.name} (${qrAnimal.tag_id})</h2>
           <img src="${dataUrl}" />
-          <p>Buksan ang Camera Monitoring para makita at makumpirma ang rehistradong QR ng hayop.</p>
+          <p>I-scan gamit ang Google Lens o camera app para buksan ang public profile ng hayop nang walang login.</p>
         </body></html>
       `);
       win.document.close();
@@ -352,7 +427,7 @@ export function AnimalsPage() {
             Kambing at Tupa
           </h1>
           <p style={{ margin: '4px 0 0', color: 'var(--color-text-secondary, #475569)', fontSize: '14px' }}>
-            {filtered.length} {filtered.length === 1 ? 'kambing o tupa' : 'kambing at tupa'} {fStatus === 'Sold' ? 'na naibenta' : fStatus === 'All' ? 'kabuuang rekord' : 'sa bukid'}
+            {filtered.length} {filtered.length === 1 ? 'kambing o tupa' : 'kambing at tupa'} {fStatus === 'Sold' ? 'na naibenta' : fStatus === 'Deceased' ? 'na namatay' : fStatus === 'All' ? 'kabuuang rekord' : 'sa bukid'}
           </p>
         </div>
         <Button variant="primary" onClick={openAdd} leftIcon={<Plus size={16} />}>
@@ -361,14 +436,14 @@ export function AnimalsPage() {
       </div>
 
       {/* 3-Column Summary Cards: Total | Goats | Sheep */}
-      <div className="mobile-stats-grid-3">
+      <div className="mobile-stats-grid-3 animal-stats-grid">
         {/* Total */}
         <div
-          onClick={() => { setFSpecies('All'); setFSex('All'); }}
+          onClick={() => setFSpecies('All')}
           className="stat-card"
           style={{
             cursor: 'pointer',
-            border: fSpecies === 'All' && fSex === 'All' ? '2px solid #238B45' : undefined,
+            border: fSpecies === 'All' ? '2px solid #238B45' : undefined,
           }}
         >
           <div className="alpas-stat-header">
@@ -444,132 +519,29 @@ export function AnimalsPage() {
         </div>
       </div>
 
-      {/* 3-Column Summary Cards: Male | Female | Young */}
-      <div className="mobile-stats-grid-3">
-        {/* Male */}
-        <div
-          onClick={() => setFSex(fSex === 'Male' ? 'All' : 'Male')}
-          className="stat-card"
-          style={{
-            cursor: 'pointer',
-            border: fSex === 'Male' ? '2px solid #238B45' : undefined,
-          }}
-        >
-          <div className="alpas-stat-header">
-            <span className="stat-card-label" style={{ fontWeight: 700 }}>
-              Lalaki (Male)
-            </span>
-            <div className="stat-card-icon green" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <PawPrint size={15} />
-            </div>
-          </div>
-          <div>
-            <div className="stat-card-value">
-              {animalStats.males}
-            </div>
-            <div className="alpas-stat-footer" style={{ color: 'var(--color-text-muted)' }}>
-              Barako / Toro
-            </div>
-          </div>
-        </div>
-
-        {/* Female */}
-        <div
-          onClick={() => setFSex(fSex === 'Female' ? 'All' : 'Female')}
-          className="stat-card"
-          style={{
-            cursor: 'pointer',
-            border: fSex === 'Female' ? '2px solid #238B45' : undefined,
-          }}
-        >
-          <div className="alpas-stat-header">
-            <span className="stat-card-label" style={{ fontWeight: 700 }}>
-              Babae (Female)
-            </span>
-            <div className="stat-card-icon green" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <PawPrint size={15} />
-            </div>
-          </div>
-          <div>
-            <div className="stat-card-value">
-              {animalStats.females}
-            </div>
-            <div className="alpas-stat-footer" style={{ color: 'var(--color-text-muted)' }}>
-              Inahin
-            </div>
-          </div>
-        </div>
-
-        {/* Young */}
-        <div
-          className="stat-card"
-          style={{
-            background: 'var(--color-surface, rgba(255, 255, 255, 0.05))',
-          }}
-        >
-          <div className="alpas-stat-header">
-            <span className="stat-card-label" style={{ fontWeight: 700 }}>
-              Bata (Young)
-            </span>
-            <div className="stat-card-icon green" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Baby size={15} />
-            </div>
-          </div>
-          <div>
-            <div className="stat-card-value">
-              {animalStats.young}
-            </div>
-            <div className="alpas-stat-footer" style={{ color: 'var(--color-text-muted)' }}>
-              Bisiro / Kids / Lambs
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Filter Toolbar */}
       <FilterToolbar>
-        <FilterSearch value={search} onChange={setSearch} placeholder="Maghanap ng animal, ID, breed, o item..." />
+        <FilterSearch value={search} onChange={setSearch} placeholder="Maghanap ng pangalan, eartag, o lahi..." />
         <FilterSelect
           value={fSpecies}
           onChange={setFSpecies}
           options={[
             { value: 'All', label: 'Lahat ng Uri' },
-            { value: 'Goat', label: 'Goat / Kambing' },
-            { value: 'Sheep', label: 'Sheep / Tupa' },
+            { value: 'Goat', label: 'Kambing' },
+            { value: 'Sheep', label: 'Tupa' },
           ]}
-          ariaLabel="Salain ang Uri"
-        />
-        <FilterSelect
-          value={fSex}
-          onChange={setFSex}
-          options={[
-            { value: 'All', label: 'Lahat ng Kasarian' },
-            { value: 'Male', label: 'Male / Lalaki' },
-            { value: 'Female', label: 'Female / Babae' },
-          ]}
-          ariaLabel="Salain ang Kasarian"
-        />
-        <FilterSelect
-          value={fHealth}
-          onChange={setFHealth}
-          options={[
-            { value: 'All', label: 'Lahat ng Kalusugan' },
-            { value: 'Healthy', label: 'Maayos / Healthy' },
-            { value: 'Monitor', label: 'Bantayan / Under Observation' },
-            { value: 'At Risk', label: 'Nangangailangan ng Atensyon' },
-            { value: 'Critical', label: 'Mataas ang Risk' },
-          ]}
-          ariaLabel="Salain ang Kalusugan"
+          ariaLabel="Uri ng hayop"
         />
         <FilterSelect
           value={fStatus}
-          onChange={(val) => setFStatus(val as 'Active' | 'Sold' | 'All')}
+          onChange={(val) => setFStatus(val as 'Active' | 'Sold' | 'Deceased' | 'All')}
           options={[
-            { value: 'Active', label: 'Aktibo lamang' },
-            { value: 'Sold', label: 'Mga Nabenta' },
-            { value: 'All', label: 'Lahat (Kambing at Tupa)' },
+            { value: 'Active', label: 'Nasa bukid' },
+            { value: 'Sold', label: 'Nabenta' },
+            { value: 'Deceased', label: 'Namatay' },
+            { value: 'All', label: 'Lahat' },
           ]}
-          ariaLabel="Salain ayon sa Katayuan"
+          ariaLabel="Kalagayan ng hayop"
         />
       </FilterToolbar>
 
@@ -580,25 +552,22 @@ export function AnimalsPage() {
             <div style={{ padding: 32 }}>
               <EmptyState
                 icon={<Icons.PawPrint size={36} />}
-                title={fStatus === 'Sold' ? 'Walang naitalang nabentang kambing o tupa' : 'Walang kambing o tupa na nakatala.'}
-                description={fStatus === 'Sold' ? 'Dito lalabas ang mga kambing at tupa na naibenta na.' : 'Magdagdag ng unang kambing o tupa para masimulan ang pagsubaybay sa bukid.'}
-                actionLabel={fStatus === 'Sold' ? undefined : 'Magdagdag ng Kambing o Tupa'}
-                onAction={fStatus === 'Sold' ? undefined : openAdd}
+                title={fStatus === 'Sold' ? 'Walang naitalang nabentang kambing o tupa' : fStatus === 'Deceased' ? 'Walang naitalang namatay na hayop' : 'Walang kambing o tupa na nakatala.'}
+                description={fStatus === 'Sold' ? 'Dito lalabas ang mga kambing at tupa na naibenta na.' : fStatus === 'Deceased' ? 'Dito lalabas ang mga namatay na hayop.' : 'Magdagdag ng unang kambing o tupa para masimulan ang pagsubaybay sa bukid.'}
+                actionLabel={fStatus === 'Active' ? 'Magdagdag ng Kambing o Tupa' : undefined}
+                onAction={fStatus === 'Active' ? openAdd : undefined}
               />
             </div>
           ) : (
-            <div className="table-wrap">
+            <>
+            <div className="table-wrap animal-list-desktop">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Pangalan</th>
-                    <th>Animal ID</th>
-                    <th>Species</th>
-                    <th>Breed</th>
-                    <th>Sex</th>
-                    <th>Edad</th>
-                    <th>Weight</th>
-                    <th>Health Status</th>
+                    <th>Alaga</th>
+                    <th>Uri at detalye</th>
+                    <th>Edad / timbang</th>
+                    <th>Paalala</th>
                     <th style={{ textAlign: 'right' }}>Aksyon</th>
                   </tr>
                 </thead>
@@ -614,7 +583,7 @@ export function AnimalsPage() {
                         onClick={() => navigate(`/animals/${a.id}`)}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span>{a.name}</span>
+                          <span>{a.name || 'Walang pangalan'}</span>
                           {(soldAnimalIds.has(a.id) || a.status === 'Sold' || a.is_sold) && (
                             <span style={{
                               display: 'inline-flex',
@@ -630,51 +599,45 @@ export function AnimalsPage() {
                               Nabenta
                             </span>
                           )}
+                          {isAnimalDeceased(a) && !(soldAnimalIds.has(a.id) || a.status === 'Sold' || a.is_sold) && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 8px', borderRadius: 9999, fontSize: 11, fontWeight: 700, backgroundColor: '#fff0ef', color: '#9f2d25', border: '1px solid #f0c7c3' }}>
+                              NAMATAY NA
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td style={{ color: 'var(--color-primary, #238B45)', fontWeight: 600 }}>{a.tag_id}</td>
-                      <td style={{ color: 'var(--color-text-secondary, #475569)' }}>{a.species === 'Goat' ? 'Kambing' : 'Tupa'}</td>
-                      <td style={{ color: 'var(--color-text-secondary, #475569)' }}>{a.breed ?? '—'}</td>
-                      <td style={{ color: 'var(--color-text-secondary, #475569)' }}>{a.sex === 'Female' ? 'Babae' : 'Lalaki'}</td>
-                      <td style={{ color: 'var(--color-text-secondary, #475569)' }}>{ageLabel(a.date_of_birth)}</td>
                       <td style={{ color: 'var(--color-text-secondary, #475569)' }}>
-                        {a.weight_kg ? `${a.weight_kg} kg` : '—'}
+                        <strong>{a.species === 'Goat' ? 'Kambing' : 'Tupa'}</strong>
+                        <div style={{ fontSize: 12, marginTop: 3 }}>{[a.breed, a.sex === 'Female' ? 'Babae' : 'Lalaki'].filter(Boolean).join(' · ')}</div>
+                        <div style={{ color: 'var(--color-primary, #238B45)', fontSize: 14, fontWeight: 800, marginTop: 2 }}>Eartag {a.eartag_number ?? '—'}</div>
+                      </td>
+                      <td style={{ color: 'var(--color-text-secondary, #475569)' }}>
+                        <div>{a.date_of_birth ? ageLabel(a.date_of_birth) : 'Edad hindi nakatala'}</div>
+                        <div style={{ fontSize: 12, marginTop: 3 }}>{a.weight_kg ? `${a.weight_kg} kg` : 'Walang timbang'}</div>
                       </td>
                       <td>
-                        <AnimalHealthBadge status={a.health_status} size="sm" />
+                        {animalsNeedingAttention.has(a.id) || animalsNeedingMedicine.has(a.id) ? (
+                          <span className="animal-attention-badge">{animalsNeedingAttention.has(a.id) ? 'Suriin' : 'May iskedyul'}</span>
+                        ) : <span style={{ color: 'var(--color-text-muted, #64748B)' }}>Wala</span>}
                       </td>
                       <td>
                         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
                           <Button
                             variant="ghost"
                             size="sm"
-                            title="View Profile"
+                            title="Tingnan ang detalye"
                             onClick={() => navigate(`/animals/${a.id}`)}
                           >
                             <Eye size={15} />
                           </Button>
-                          <Button variant="ghost" size="sm" title="I-edit" onClick={() => openEdit(a)}>
-                            <Pencil size={15} />
-                          </Button>
-                          <Button variant="ghost" size="sm" title="QR Code" onClick={() => generateQR(a)}>
-                            <QrCode size={15} />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title={a.archived ? 'Ibalik' : 'I-archive'}
-                            onClick={() => handleArchive(a)}
-                          >
-                            {a.archived ? <RotateCcw size={15} /> : <Archive size={15} />}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title="I-delete"
-                            onClick={() => setConfirmDelete(a)}
-                          >
-                            <Trash2 size={15} />
-                          </Button>
+                          <details className="animal-actions-menu">
+                            <summary>Aksyon</summary>
+                            <div className="animal-actions-menu-items">
+                              <button onClick={() => openEdit(a)}><Pencil size={15} /> I-edit</button>
+                              <button onClick={() => generateQR(a)}><QrCode size={15} /> QR code</button>
+                              <button onClick={() => handleArchive(a)}>{a.archived ? <RotateCcw size={15} /> : <Archive size={15} />} {a.archived ? 'Ibalik' : 'I-archive'}</button>
+                            </div>
+                          </details>
                         </div>
                       </td>
                     </tr>
@@ -682,6 +645,46 @@ export function AnimalsPage() {
                 </tbody>
               </table>
             </div>
+            <div className="animal-cards-mobile" aria-label="Listahan ng kambing at tupa">
+              {filtered.map((a) => {
+                const isSold = soldAnimalIds.has(a.id) || a.status === 'Sold' || a.is_sold;
+                const isDeceased = isAnimalDeceased(a) && !isSold;
+                const needsAttention = animalsNeedingAttention.has(a.id);
+                const hasTreatment = animalsNeedingMedicine.has(a.id);
+                return (
+                  <article className="animal-mobile-card" key={a.id}>
+                    <div className="animal-mobile-card-top">
+                      <div>
+                        <h3>{a.name || 'Walang pangalan'}</h3>
+                        <span className="animal-mobile-tag">Eartag {a.eartag_number ?? '—'}</span>
+                      </div>
+                      {isSold && <span className="animal-mobile-sold">Nabenta</span>}
+                      {isDeceased && <span style={{ padding: '3px 8px', borderRadius: 9999, background: '#fff0ef', color: '#9f2d25', fontSize: 11, fontWeight: 750 }}>NAMATAY NA</span>}
+                    </div>
+                    <div className="animal-mobile-card-meta">
+                      <span>{a.species === 'Goat' ? 'Kambing' : 'Tupa'}{a.breed ? ` · ${a.breed}` : ''}</span>
+                      <span>{a.sex === 'Female' ? 'Babae' : 'Lalaki'} · {a.date_of_birth ? ageLabel(a.date_of_birth) : 'Edad hindi nakatala'}</span>
+                      <span>{a.weight_kg ? `${a.weight_kg} kg` : 'Walang timbang'}</span>
+                    </div>
+                    {(needsAttention || hasTreatment) && (
+                      <div className="animal-mobile-alert">{needsAttention ? 'Kailangan ng pagsusuri' : 'May nakatakdang gamutan'}</div>
+                    )}
+                    <div className="animal-mobile-card-actions">
+                      <Button variant="primary" size="sm" onClick={() => navigate(`/animals/${a.id}`)} leftIcon={<Eye size={15} />}>Tingnan</Button>
+                      <details className="animal-actions-menu">
+                        <summary>Iba pang aksyon</summary>
+                        <div className="animal-actions-menu-items">
+                          <button onClick={() => openEdit(a)}><Pencil size={15} /> I-edit</button>
+                          <button onClick={() => generateQR(a)}><QrCode size={15} /> QR code</button>
+                          <button onClick={() => handleArchive(a)}>{a.archived ? <RotateCcw size={15} /> : <Archive size={15} />} {a.archived ? 'Ibalik' : 'I-archive'}</button>
+                        </div>
+                      </details>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            </>
           )}
         </CardContent>
       </Card>
@@ -700,50 +703,16 @@ export function AnimalsPage() {
         <ModalBody>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text-primary, #0F172A)' }}>
-                  Animal ID (Tag)
-                </label>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '9px 14px',
-                    borderRadius: 'var(--radius-md, 12px)',
-                    background: 'var(--color-surface-elevated, rgba(255, 255, 255, 0.06))',
-                    border: '1.5px solid var(--color-border, rgba(255, 255, 255, 0.15))',
-                    minHeight: 44,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Tag size={16} color="var(--color-primary, #238B45)" />
-                    <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--color-primary, #238B45)', letterSpacing: '0.02em' }}>
-                      {form.tag_id || (editing ? '—' : 'Bumubuo ng ID...')}
-                    </span>
-                  </div>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: '#10B981',
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      padding: '3px 8px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(16, 185, 129, 0.25)',
-                    }}
-                  >
-                    <CheckCircle2 size={12} color="#10B981" />
-                    {editing ? 'Rehistradong ID' : 'Auto-generated ID'}
-                  </span>
-                </div>
-                <span style={{ fontSize: 11, color: 'var(--color-text-secondary, #64748B)', marginTop: -2 }}>
-                  Ang Animal ID ay awtomatikong binubuo ng system at hindi maaaring baguhin nang manu-mano.
-                </span>
-              </div>
+              <FormField label="Numero ng Eartag" required error={errors.eartag_number} helperText="Numero sa eartag na makikita ng camera.">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={form.eartag_number}
+                  onChange={(e) => setForm({ ...form, eartag_number: e.target.value })}
+                  placeholder="Hal. 25"
+                />
+              </FormField>
               <FormField label="Pangalan" required error={errors.name}>
                 <Input
                   value={form.name}
@@ -784,48 +753,22 @@ export function AnimalsPage() {
               </FormField>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-              <FormField label="Petsa ng Kapanganakan (Birth Date)">
-                <Input
-                  type="date"
-                  value={form.date_of_birth}
-                  onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })}
-                />
-              </FormField>
-              <FormField
-                label="Timbang (kg) (Opsyonal)"
-                helperText="Maaaring laktawan kung wala pang timbang ang alaga"
-                error={errors.weight_kg}
-              >
-                <Input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  value={form.weight_kg}
-                  onChange={(e) => setForm({ ...form, weight_kg: e.target.value })}
-                  placeholder="Opsyonal (hal. 35.5)"
-                />
-              </FormField>
-            </div>
-
-            <FormField label="Kulay at Marka (Color / Markings)">
-              <ComboBox
-                value={form.color_markings}
-                onChange={(v) => setForm({ ...form, color_markings: v })}
-                options={COLOR_MARKINGS}
-                placeholder="Maghanap o mag-type ng kulay/markings..."
-              />
-            </FormField>
-
-            <FormField label="Karagdagang Tala (Notes)">
-              <textarea
-                className="form-textarea"
-                value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                placeholder="Karagdagang tala sa kalusugan o kasaysayan ng kambing o tupa..."
-                style={{ minHeight: 80 }}
-              />
-            </FormField>
+            <details className="farmer-form-more">
+              <summary>Iba pang detalye (opsyonal)</summary>
+              <div className="farmer-form-more-content">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+                  <FormField label="Petsa ng kapanganakan">
+                    <Input type="date" value={form.date_of_birth} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} />
+                  </FormField>
+                  <FormField label="Timbang (kg)" helperText="Maaaring laktawan kung hindi pa natitimbang." error={errors.weight_kg}>
+                    <Input type="number" step="0.1" min="0" value={form.weight_kg} onChange={(e) => setForm({ ...form, weight_kg: e.target.value })} placeholder="Hal. 35.5" />
+                  </FormField>
+                </div>
+                <FormField label="Tala">
+                  <textarea className="form-textarea" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Iba pang impormasyong nais itala..." style={{ minHeight: 80 }} />
+                </FormField>
+              </div>
+            </details>
           </div>
         </ModalBody>
         <ModalFooter>
@@ -852,7 +795,7 @@ export function AnimalsPage() {
                 {qrAnimal?.tag_id}
               </div>
               <p style={{ color: 'var(--color-text-muted, #64748B)', fontSize: '12px', marginTop: 6, margin: 0 }}>
-                Gamitin ang Camera Monitoring para makilala ang kambing o tupa sa gate.
+                I-scan gamit ang Google Lens o camera app para makita ang public profile nang walang login.
               </p>
             </div>
           </div>
@@ -873,11 +816,10 @@ export function AnimalsPage() {
       {/* Delete Confirmation */}
       <ConfirmDialog
         open={!!confirmDelete}
-        title="Burahin ang Rekord"
-        message={`Sigurado ka bang nais mong burahin si ${confirmDelete?.name} (${confirmDelete?.tag_id})? Matatanggal din ang lahat ng kaugnay na talaan nito sa bukid. Hindi na ito maibabalik kapag nabura.`}
-        confirmLabel="Oo, Burahin"
+        title="I-archive ang alaga?"
+        message={`Hindi muna mabubura si ${confirmDelete?.name} (${confirmDelete?.tag_id}). Itatago ito sa active herd at maaari itong ibalik mula sa Archived Records.`}
+        confirmLabel="I-archive"
         cancelLabel="Huwag Muna"
-        danger
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(null)}
       />
