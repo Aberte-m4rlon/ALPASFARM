@@ -20,10 +20,16 @@ Tapo C320WS -- RTSP --> Existing Python Gateway --> local full-frame detection/t
                                   └--> latest-frame preview uploader --> ALPASFARM live view
 ```
 
-The camera must keep its private LAN address. Do not port-forward RTSP/554 or
-put camera credentials, an RTSP URL, or the gateway token in browser code. The
-gateway uses RTSP-over-TCP and sends the preview, detections, and pending
-crossing events directly to the authenticated ALPASFARM API over HTTPS.
+The camera's DHCP address may change. The gateway identifies it by
+`CAMERA_MAC_ADDRESS`, checks the saved lease against the local neighbor table,
+then searches only private subnets attached to the gateway or explicitly listed
+in `CAMERA_DISCOVERY_SUBNETS`. A saved IP is a discovery shortcut, never the
+camera identity. This MAC lookup requires local LAN/VLAN neighbor access; a
+normal routed VPN shows the router's MAC instead of the camera's. Do not
+port-forward RTSP/554 or put camera credentials, an RTSP URL, or the gateway
+token in browser code. The gateway uses RTSP-over-TCP and sends the preview,
+detections, and pending crossing events directly to the authenticated ALPASFARM
+API over HTTPS.
 
 Preview and counting use separate workers. The gateway continues full-frame
 goat/sheep inference, tracking, and crossing-event delivery even if preview
@@ -114,8 +120,11 @@ Set `/etc/alpasfarm/camera-gateway.env` with `sudoedit`. Use a camera-only RTSP
 account and the existing private API gateway token. Quote values when needed
 according to python-dotenv syntax. Keep the file owned by `root:ubuntu` with
 mode `0640`; never paste its values into logs, tickets, or browser settings.
-Set `CAMERA_IP` to the camera's fixed private LAN address only after the VPN
-route is ready. Do not copy the development PC's `.env` to production.
+Set `CAMERA_MAC_ADDRESS` to the camera's persistent MAC. The gateway resolves
+its temporary DHCP address after verifying the MAC. If the gateway is remote,
+confirm that its private route exposes LAN neighbor discovery; an ordinary
+routed VPN cannot discover the camera's MAC. Do not copy the development PC's
+`.env` to production.
 
 Initial settings should use one inference frame per second and no
 more than five preview uploads per second. `CAMERA_PREVIEW_UPLOAD_FPS` defaults

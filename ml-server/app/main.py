@@ -151,7 +151,7 @@ async def detect_registered_species(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
 
     try:
-        return await run_in_threadpool(detect_goat_sheep, decoded)
+        return await run_in_threadpool(detect_goat_sheep, decoded, include_identification=False)
     except SpeciesModelUnavailable:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Species detector is not configured.")
     except RuntimeError:

@@ -1,11 +1,13 @@
-# Camera gate line update
+# Tapo MAC discovery gateway update
 
-Palitan lang ang `gateway.py`, `inference.py`, at `flow_counter.py` sa kasalukuyang `camera-gateway` folder gamit ang mga kaparehong file mula sa ZIP na ito. Huwag palitan ang `.env`, camera credentials, private model weights, o `state/camera-flow-counts.json`.
+I-update ang mga kasamang file sa kasalukuyang ALPASFARM project root. Huwag palitan ang `.env`, `.venv`, private model weights, o anumang file sa `camera-gateway/state/`. Ang dating `CAMERA_IP` sa `.env` ay last-known address lang at ibe-verify muna laban sa camera MAC bago gamitin.
 
-Pagkatapos kopyahin, buksan ang PowerShell sa folder na may `gateway.py` at patakbuhin:
+Kapag may bagong IP lease, hahanapin ng gateway ang MAC sa Windows neighbor/ARP table at sa private subnet ng aktibong network. Kailangang nasa parehong LAN/VLAN ang gateway at camera, o may network route na nagbibigay ng neighbor-level access.
+
+Pagkatapos kopyahin ang files at ma-deploy ang matching ALPASFARM API/database update, buksan ang PowerShell sa folder na may `gateway.py` at patakbuhin:
 
 ```powershell
 .\.venv\Scripts\python.exe gateway.py
 ```
 
-Kailangan may internet ang gateway laptop at pareho ang `ALPASFARM_API_URL` at `CAMERA_GATEWAY_TOKEN` sa nakatakda para sa live VPS. Kapag tumatakbo na ito, i-drag ang pulang linya sa live camera o gamitin ang slider. Ang direksyon ng pasok ay puwede ring baguhin sa camera page. Makikita ang bounding boxes kapag nakakita ang model ng kambing o tupa.
+Panatilihing pareho ang `ALPASFARM_API_URL` at `CAMERA_GATEWAY_TOKEN` sa nakatakda sa live VPS. Hindi nire-reset ng IP reconnection ang active overnight counting session o database totals. Makikita pa rin ang bounding boxes kapag nakakita ang model ng kambing o tupa.

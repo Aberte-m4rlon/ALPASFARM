@@ -8,6 +8,7 @@ import {
   saveCameraGatewayEventAlert,
   setCameraCorsHeaders,
   storeCameraCount,
+  persistCameraInitialOccupancy,
   type CameraCountPayload,
 } from '../../_lib/cameraGateway';
 
@@ -23,7 +24,7 @@ function tokenMatches(candidate: string | undefined, expected: string): boolean 
 function validatePayload(value: unknown): CameraCountPayload | null {
   if (!value || typeof value !== 'object') return null;
   const input = value as Record<string, unknown>;
-  const allowedFields = new Set(['success', 'animal_count', 'entries_total', 'exits_total', 'goat_entries_total', 'goat_exits_total', 'sheep_entries_total', 'sheep_exits_total', 'model_version', 'inference_ms', 'image', 'predictions', 'config_revision', 'crossings']);
+  const allowedFields = new Set(['success', 'animal_count', 'entries_total', 'exits_total', 'goat_entries_total', 'goat_exits_total', 'sheep_entries_total', 'sheep_exits_total', 'model_version', 'inference_ms', 'image', 'predictions', 'config_revision', 'crossings', 'initial_occupancy_scan']);
   if (Object.keys(input).some((key) => !allowedFields.has(key))) return null;
   const image = input.image;
   if (!image || typeof image !== 'object') return null;
@@ -90,6 +91,43 @@ function validatePayload(value: unknown): CameraCountPayload | null {
       config_revision: item.config_revision as number,
     });
   }
+  let initialOccupancyScan: NonNullable<CameraCountPayload['initial_occupancy_scan']> | undefined;
+  if (input.initial_occupancy_scan !== undefined) {
+    const scan = input.initial_occupancy_scan;
+    if (!scan || typeof scan !== 'object') return null;
+    const value = scan as Record<string, unknown>;
+    const sessionId = value.session_id;
+    const animalsInput = value.animals;
+    if (typeof sessionId !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)
+      || !Array.isArray(animalsInput) || animalsInput.length > 200) return null;
+    const animalIds = new Set<string>();
+    const animalEventKeys = new Set<string>();
+    const animals: NonNullable<CameraCountPayload['initial_occupancy_scan']>['animals'] = [];
+    for (const animal of animalsInput) {
+      if (!animal || typeof animal !== 'object') return null;
+      const item = animal as Record<string, unknown>;
+      if (Object.keys(item).some((key) => !['event_key', 'tracking_id', 'animal_type', 'confidence', 'config_revision'].includes(key))
+        || typeof item.event_key !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.event_key)
+        || animalEventKeys.has(item.event_key)
+        || typeof item.tracking_id !== 'string' || !/^T-[0-9]{3,12}$/.test(item.tracking_id)
+        || animalIds.has(item.tracking_id)
+        || (item.animal_type !== 'goat' && item.animal_type !== 'sheep')
+        || typeof item.confidence !== 'number' || !Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1
+        || !Number.isSafeInteger(item.config_revision) || (item.config_revision as number) < 0) return null;
+      animalIds.add(item.tracking_id);
+      animalEventKeys.add(item.event_key);
+      animals.push({
+        event_key: item.event_key,
+        tracking_id: item.tracking_id,
+        animal_type: item.animal_type,
+        confidence: item.confidence,
+        config_revision: item.config_revision as number,
+      });
+    }
+    initialOccupancyScan = { session_id: sessionId, animals };
+  }
   if (input.success !== true || !Number.isInteger(input.animal_count)
     || (input.animal_count as number) < 0 || (input.animal_count as number) > 50
     || !Number.isSafeInteger(input.entries_total) || (input.entries_total as number) < 0
@@ -117,6 +155,7 @@ function validatePayload(value: unknown): CameraCountPayload | null {
     predictions: safePredictions,
     ...(configRevision !== undefined ? { config_revision: configRevision as number } : {}),
     crossings,
+    ...(initialOccupancyScan ? { initial_occupancy_scan: initialOccupancyScan } : {}),
   };
 }
 
@@ -151,11 +190,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   try {
     const ownerId = (process.env.CAMERA_OWNER_USER_ID || '').trim();
     const acknowledgedCrossingKeys = await persistCameraCountingCrossings(ownerId, payload.crossings ?? []);
+    const initialOccupancyAcknowledged = payload.initial_occupancy_scan
+      ? await persistCameraInitialOccupancy(ownerId, payload.initial_occupancy_scan)
+      : false;
     if (payload.config_revision !== undefined) {
       await acknowledgeCameraGateSettings(ownerId, payload.config_revision);
     }
     storeCameraCount(payload);
-    res.status(200).json({ acknowledged_crossing_keys: acknowledgedCrossingKeys });
+    res.status(200).json({
+      acknowledged_crossing_keys: acknowledgedCrossingKeys,
+      initial_occupancy_acknowledged: initialOccupancyAcknowledged,
+      initial_occupancy_session_id: payload.initial_occupancy_scan?.session_id ?? null,
+    });
   } catch (error) {
     console.error('Could not persist camera gate events before accepting the frame.', error);
     const ownerId = (process.env.CAMERA_OWNER_USER_ID || '').trim();

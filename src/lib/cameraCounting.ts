@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 
-export type CountingSessionStatus = 'ONGOING' | 'COMPLETE' | 'MISSING' | 'CANCELLED';
+export type CountingSessionStatus = 'ONGOING' | 'COMPLETE' | 'MISSING' | 'INCOMPLETE' | 'CANCELLED';
 
 export interface CameraCountingSession {
   id: string;
@@ -18,6 +18,14 @@ export interface CameraCountingSession {
   entered_goats: number;
   entered_sheep: number;
   entered_total: number;
+  initial_inside_goats: number;
+  initial_inside_sheep: number;
+  initial_inside_total: number;
+  inside_goats: number;
+  inside_sheep: number;
+  inside_total: number;
+  final_inside_total: number | null;
+  initial_occupancy_completed_at: string | null;
   missing_goats: number;
   missing_sheep: number;
   required_total: number;

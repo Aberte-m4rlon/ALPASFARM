@@ -126,11 +126,15 @@ class GateCrossingTrackerTests(unittest.TestCase):
         self.assertEqual(tracker.observe([prediction(60)], 100, now=2.0), [])
         self.assertEqual(tracker.observe([prediction(62)], 100, now=2.5), [])
 
-    def test_species_change_during_track_does_not_create_crossing(self) -> None:
+    def test_species_change_during_track_still_creates_one_crossing(self) -> None:
         tracker = GateCrossingTracker(line_y=0.5)
         tracker.observe([prediction(40)], 100, now=1.0)
         tracker.observe([prediction(60, "sheep")], 100, now=2.0)
-        self.assertEqual(tracker.observe([prediction(62, "sheep")], 100, now=2.5), [])
+        events = tracker.observe([prediction(62, "sheep")], 100, now=2.5)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["direction"], "IN")
+        self.assertEqual(events[0]["animal_type"], "sheep")
+        self.assertEqual(tracker.observe([prediction(64, "goat")], 100, now=3.0), [])
 
     def test_expired_track_reappearance_establishes_a_new_side(self) -> None:
         tracker = GateCrossingTracker(line_y=0.5, track_ttl_seconds=2.0)
@@ -139,6 +143,31 @@ class GateCrossingTrackerTests(unittest.TestCase):
         tracker.observe([], 100, now=4.0)
         tracker.observe([prediction(60)], 100, now=5.0)
         self.assertEqual(tracker.observe([prediction(62)], 100, now=5.5), [])
+
+    def test_initial_inside_scan_requires_three_stable_observations(self) -> None:
+        tracker = GateCrossingTracker(line_y=0.5)
+        for at in (1.0, 2.0):
+            tracker.observe([prediction(65, "sheep")], 100, now=at, allow_crossings=False)
+        self.assertEqual(tracker.stable_inside_tracks(now=2.0), [])
+        tracker.observe([prediction(66, "sheep")], 100, now=3.0, allow_crossings=False)
+        tracks = tracker.stable_inside_tracks(now=3.0)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["tracking_id"], "17")
+        self.assertEqual(tracks[0]["animal_type"], "sheep")
+
+    def test_frozen_initial_snapshot_does_not_shift_the_track_baseline(self) -> None:
+        tracker = GateCrossingTracker(line_y=0.5)
+        tracker.observe([prediction(40)], 100, now=1.0)
+        self.assertEqual(
+            tracker.observe([prediction(65)], 100, now=2.0, allow_crossings=False, freeze_sides=True),
+            [],
+        )
+        # Once the initial snapshot is acknowledged, this movement after the
+        # snapshot is still measured from its baseline and counts exactly once.
+        self.assertEqual(tracker.observe([prediction(66)], 100, now=2.5), [])
+        events = tracker.observe([prediction(67)], 100, now=3.0)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["direction"], "IN")
 
 
 if __name__ == "__main__":

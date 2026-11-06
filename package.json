@@ -14,6 +14,7 @@
     "test:breeding": "node --test tests/breeding-workflow.test.mjs",
     "test:lifecycle": "node --test tests/animal-lifecycle.test.mjs",
     "test:security": "node --test tests/request-security.test.mjs",
+    "test:detector-api": "node scripts/test-detector-api.mjs",
     "test:alerts": "node --test tests/daily-alert-matching.test.mjs"
   },
   "dependencies": {

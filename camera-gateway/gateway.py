@@ -12,10 +12,12 @@ from pathlib import Path
 
 import cv2
 import requests
-from camera_service import CameraService
+from camera_discovery import CameraDiscoveryError
+from camera_service import CameraService, probe_tcp
 from dotenv import load_dotenv
 from preview_uploader import LatestFrameBuffer, PreviewUploadConfig, PreviewUploader
 from runtime_lock import GatewayProcessLock
+from runtime_status import runtime_is_fresh, runtime_status_snapshot, update_runtime_status, utc_now_iso
 
 
 ROOT = Path(__file__).resolve().parent
@@ -68,6 +70,17 @@ def setting_float(name: str, default: float, minimum: float, maximum: float) -> 
         return default
 
 
+def update_camera_discovery_status(state: str, mac: str | None, ip_address: str | None) -> None:
+    changes: dict[str, object] = {
+        "camera_discovery_state": state,
+        "camera_mac": mac,
+        "current_camera_ip": ip_address,
+    }
+    if state == "found":
+        changes["camera_last_discovered_at"] = utc_now_iso()
+    update_runtime_status(**changes)
+
+
 def camera_stream_paths() -> list[str]:
     primary = os.getenv("CAMERA_STREAM_PATH", "/stream1").strip()
     fallback = "/stream2" if primary != "/stream2" else "/stream1"
@@ -113,7 +126,8 @@ def run_diagnostics() -> int:
             api_ok = False
     print(f"ALPASFARM API: {'Connected' if api_ok else 'Unavailable or not configured'}")
 
-    camera_tcp_ok = camera_service.is_online(3)
+    camera_ip = camera_service.discover_current_ip()
+    camera_tcp_ok = bool(camera_ip and probe_tcp(camera_ip, camera_service.port, 3))
     print(f"Tapo camera network: {'Reachable' if camera_tcp_ok else 'Unreachable'}")
     stream_ok = False
     if camera_tcp_ok:
@@ -150,16 +164,24 @@ def run_inference_worker(
     settings_url: str,
     token: str,
 ) -> None:
-    try:
-        from inference import LocalCameraCounter
+    detector = None
+    init_retry = 2.0
+    while not stopping and detector is None:
+        try:
+            from inference import LocalCameraCounter
 
-        detector = LocalCameraCounter()
-        log.info("Goat/sheep full-frame detection and gate tracking are active.")
-    except Exception:
-        log.exception(
-            "Local camera counter could not be initialized. "
-            "Install the camera-gateway requirements and check the local model weights."
-        )
+            detector = LocalCameraCounter()
+            update_runtime_status(detection_state="running", counting_state="initializing")
+            log.info("Goat/sheep full-frame detection and gate tracking are active.")
+        except Exception:
+            update_runtime_status(detection_state="error", counting_state="error")
+            log.exception(
+                "Local camera counter could not be initialized. "
+                "Detection will retry without stopping the live preview or gateway heartbeat."
+            )
+            stop_event.wait(init_retry)
+            init_retry = min(60.0, init_retry * 2)
+    if detector is None:
         return
 
     headers = {"X-Camera-Gateway-Token": token, "Content-Type": "application/json"}
@@ -186,16 +208,39 @@ def run_inference_worker(
                             settings.get("entry_flow"),
                             settings.get("revision", 0),
                             settings.get("active_session_id"),
+                            settings.get("initial_occupancy_complete", False),
                         )
+                        if settings.get("active_session_id"):
+                            update_runtime_status(
+                                counting_state="monitoring" if settings.get("initial_occupancy_complete") else "initializing",
+                            )
+                        else:
+                            update_runtime_status(counting_state="waiting")
                         settings_warning_logged = False
                     except (requests.RequestException, ValueError, TypeError, AttributeError) as error:
+                        update_runtime_status(counting_state="error")
                         if not settings_warning_logged:
                             log.warning("Could not sync the editable camera gate line; keeping the last saved position (%s).", error)
                             settings_warning_logged = True
                 count_result = detector.process(frame)
                 animal_count = int(count_result.get("animal_count", 0))
+                runtime = count_result.pop("gateway_runtime", {})
+                detection_at = utc_now_iso()
+                update_runtime_status(
+                    detection_state="running",
+                    detection_last_seen_at=detection_at,
+                    counting_last_update_at=detection_at,
+                    detected_animal_count=animal_count,
+                    inside_track_count=int(runtime.get("inside_tracks", 0)),
+                    outside_track_count=int(runtime.get("outside_tracks", 0)),
+                    new_entry_count=int(runtime.get("new_entries", 0)),
+                    counting_state=("monitoring" if detector.initial_occupancy_complete else "initializing"),
+                    **({"initial_occupancy_count": int(runtime["initial_occupancy_count"])}
+                       if runtime.get("initial_occupancy_count") is not None else {}),
+                )
                 response = session.post(detections_url, json=count_result, headers=headers, timeout=(5, 15))
                 if response.status_code != 200:
+                    update_runtime_status(api_sync_state="degraded")
                     log.warning("ALPASFARM did not confirm the camera count/events (HTTP %s).", response.status_code)
                 else:
                     try:
@@ -203,17 +248,25 @@ def run_inference_worker(
                         acknowledged = acknowledgement.get("acknowledged_crossing_keys", [])
                         if isinstance(acknowledged, list) and all(isinstance(key, str) for key in acknowledged):
                             detector.acknowledge_crossings(acknowledged)
+                        if acknowledgement.get("initial_occupancy_acknowledged") is True:
+                            detector.acknowledge_initial_occupancy(acknowledgement.get("initial_occupancy_session_id"))
+                        update_runtime_status(api_sync_state="connected")
                     except (ValueError, AttributeError, TypeError):
                         log.warning("ALPASFARM accepted the camera count without a valid crossing acknowledgement; events remain queued.")
                     log.info(
-                        "Camera count accepted: %s goat/sheep visible, %s crossing event(s) awaiting/recently confirmed (%.0f ms inference).",
+                        "Pipeline stages: frame_received=true yolo_inference=success detections=%s tracks=%s inside=%s outside=%s crossing_events=%s api_sync=accepted (%.0f ms inference).",
                         animal_count,
+                        runtime.get("tracks", 0),
+                        runtime.get("inside_tracks", 0),
+                        runtime.get("outside_tracks", 0),
                         len(count_result.get("crossings", [])),
                         count_result["inference_ms"],
                     )
             except requests.RequestException:
+                update_runtime_status(api_sync_state="degraded")
                 log.warning("Could not upload the camera count to ALPASFARM.")
             except Exception:
+                update_runtime_status(detection_state="error", counting_state="error")
                 log.exception("Local camera count inference failed.")
 
 
@@ -224,7 +277,13 @@ def run_gateway_heartbeat(heartbeat_url: str, token: str) -> None:
     with requests.Session() as session:
         while not stopping:
             try:
-                response = session.post(heartbeat_url, json={}, headers=headers, timeout=(3, 5))
+                runtime = runtime_status_snapshot()
+                if not runtime_is_fresh("camera", 40.0):
+                    runtime["camera_state"] = "offline"
+                if runtime.get("detection_state") == "running" and not runtime_is_fresh("detection", 40.0):
+                    runtime["detection_state"] = "stale"
+                    runtime["counting_state"] = "stale"
+                response = session.post(heartbeat_url, json=runtime, headers=headers, timeout=(3, 5))
                 if 200 <= response.status_code < 300:
                     if not connected:
                         log.info("Persistent camera gateway heartbeat reached ALPASFARM.")
@@ -291,9 +350,14 @@ def run_gateway(args: argparse.Namespace) -> int:
     inference_fps = setting_int("CAMERA_INFERENCE_FPS", 1, 1, 2)
     inference_interval = 1 / inference_fps
     stream_paths = camera_stream_paths()
-    camera_service = CameraService()
+    camera_service = CameraService(discovery_status_callback=update_camera_discovery_status)
     for stream_path in stream_paths:
-        camera_service.stream_url(stream_path)
+        camera_service.validate_stream_path(stream_path)
+    try:
+        camera_service.validate_config()
+    except ValueError as error:
+        log.error("Camera gateway configuration is incomplete: %s", error)
+        return 2
     inference_frames: queue.Queue[object] = queue.Queue(maxsize=1)
     preview_frames = LatestFrameBuffer()
     inference_worker = threading.Thread(
@@ -344,8 +408,22 @@ def run_gateway(args: argparse.Namespace) -> int:
             next_primary_retry_at = 0.0
 
         active_stream_path = stream_paths[stream_index]
-        capture = camera_service.connect(active_stream_path)
+        update_runtime_status(camera_state="reconnecting")
+        try:
+            capture = camera_service.connect(active_stream_path)
+        except CameraDiscoveryError:
+            update_runtime_status(camera_state="offline")
+            log.warning("The Tapo camera was not found on the connected private network; retrying after %.1f seconds.", reconnect_delay)
+            stop_event.wait(reconnect_delay)
+            reconnect_delay = min(reconnect_delay_max, reconnect_delay * 1.7)
+            continue
+        except ValueError as error:
+            update_runtime_status(camera_state="offline")
+            log.error("Camera stream configuration is invalid: %s", error)
+            stop_event.wait(reconnect_delay)
+            continue
         if not capture.isOpened():
+            update_runtime_status(camera_state="offline")
             capture.release()
             log.warning("RTSP stream %s is unavailable; reconnecting after %.1f seconds.", active_stream_path, reconnect_delay)
             if stream_index == 0:
@@ -374,6 +452,7 @@ def run_gateway(args: argparse.Namespace) -> int:
                 if not received or frame is None:
                     consecutive_read_failures += 1
                     if consecutive_read_failures >= read_failure_threshold:
+                        update_runtime_status(camera_state="reconnecting")
                         log.warning("RTSP stream %s stopped producing decoded frames; reconnecting after %.1f seconds.", active_stream_path, reconnect_delay)
                         if stream_index == 0:
                             stream_index = 1
@@ -389,6 +468,7 @@ def run_gateway(args: argparse.Namespace) -> int:
                 height, width = frame.shape[:2]
                 if not camera_connected:
                     camera_connected = True
+                    update_runtime_status(camera_state="connected")
                     log.info(
                         "RTSP stream connected and decoding: stream=%s auth=accepted codec=%s resolution=%sx%s fps=%s.",
                         active_stream_path,
@@ -398,6 +478,7 @@ def run_gateway(args: argparse.Namespace) -> int:
                         detected_fps(capture),
                     )
                 now = time.monotonic()
+                update_runtime_status(last_frame_received_at=utc_now_iso())
                 if now >= next_diagnostics_at:
                     log.info(
                         "Camera relay health: stream=%s decoded_frames=%s.",
@@ -431,6 +512,7 @@ def run_gateway(args: argparse.Namespace) -> int:
         finally:
             camera_service.disconnect()
         camera_connected = False
+        update_runtime_status(camera_state="reconnecting")
         if not stopping:
             stop_event.wait(reconnect_delay)
             reconnect_delay = min(reconnect_delay_max, reconnect_delay * 1.7)

@@ -152,8 +152,10 @@ class _FakeSpeciesModel:
 
     def __init__(self, boxes):
         self.boxes = boxes
+        self.iou = None
 
-    def predict(self, image, conf, imgsz, max_det, verbose):
+    def predict(self, image, conf, imgsz, max_det, verbose, iou=0.7):
+        self.iou = iou
         return [SimpleNamespace(boxes=self.boxes)]
 
 
@@ -201,6 +203,34 @@ class SpeciesDetectionResponseTests(unittest.TestCase):
             result = species_detector.detect(Image.new("RGB", (64, 48)))
         self.assertEqual(result["counts"], {"goat": 0, "sheep": 0, "total": 0})
         self.assertEqual(result["predictions"], [])
+
+    def test_person_guard_failure_does_not_block_goat_sheep_detection(self):
+        model = _FakeSpeciesModel([
+            _FakeBox(0, 0.38, [2, 3, 40, 45]),
+            _FakeBox(1, 0.91, [5, 6, 30, 38]),
+        ])
+        with patch.object(species_detector, "_model", model), \
+             patch.object(species_detector, "_person_boxes", side_effect=RuntimeError("optional guard unavailable")):
+            result = species_detector.detect(Image.new("RGB", (64, 48)), include_diagnostics=True)
+        self.assertEqual(result["counts"], {"goat": 1, "sheep": 1, "total": 2})
+        self.assertEqual(result["diagnostics"], {
+            "detections_raw": 2,
+            "detections_after_filter": 2,
+            "person_guard_available": False,
+        })
+
+    def test_duplicate_overlapping_boxes_are_removed_even_when_species_label_flips(self):
+        model = _FakeSpeciesModel([
+            _FakeBox(0, 0.91, [10, 10, 50, 60]),
+            _FakeBox(1, 0.78, [11, 11, 49, 59]),
+            _FakeBox(1, 0.72, [55, 12, 90, 60]),
+        ])
+        with patch.object(species_detector, "_model", model), patch.object(species_detector, "_person_boxes", return_value=[]):
+            result = species_detector.detect(Image.new("RGB", (100, 80)), include_diagnostics=True)
+        self.assertEqual(model.iou, species_detector.NMS_IOU_THRESHOLD)
+        self.assertEqual(result["diagnostics"]["detections_raw"], 3)
+        self.assertEqual(result["diagnostics"]["detections_after_filter"], 2)
+        self.assertEqual(result["counts"], {"goat": 1, "sheep": 1, "total": 2})
 
     def test_identification_budget_targets_only_the_animal_nearest_the_counting_line(self):
         boxes = [

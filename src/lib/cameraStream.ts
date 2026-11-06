@@ -10,6 +10,15 @@ export interface FarmCameraStatus {
   last_frame_at: string | null;
   gateway_online: boolean;
   gateway_last_seen_at: string | null;
+  camera_state: 'connected' | 'reconnecting' | 'offline' | 'unknown';
+  camera_discovery_state: 'discovering' | 'found' | 'not_found' | 'unknown';
+  detection_state: 'running' | 'starting' | 'error' | 'stale' | 'offline';
+  counting_state: 'monitoring' | 'initializing' | 'waiting' | 'error' | 'stale' | 'offline';
+  api_sync_state: 'connected' | 'degraded' | 'unknown';
+  detection_online: boolean;
+  counting_online: boolean;
+  detection_last_seen_at: string | null;
+  counting_last_update_at: string | null;
 }
 
 async function getAccessToken(): Promise<string> {
@@ -56,15 +65,24 @@ export async function isFarmCameraActive(): Promise<boolean> {
 export async function getFarmCameraStatus(): Promise<FarmCameraStatus> {
   const response = await cameraRequest('/api/camera/status', 'GET');
   const status = await response.json() as Partial<FarmCameraStatus>;
+  const discoveryState = status.camera_discovery_state ?? 'unknown';
   if (typeof status.active !== 'boolean' || typeof status.camera_reachable !== 'boolean'
     || typeof status.stream_connected !== 'boolean' || !Number.isSafeInteger(status.frames_received)
     || (status.frames_received as number) < 0
     || !(status.last_frame_at === null || (typeof status.last_frame_at === 'string' && Number.isFinite(Date.parse(status.last_frame_at))))
     || typeof status.gateway_online !== 'boolean'
-    || !(status.gateway_last_seen_at === null || (typeof status.gateway_last_seen_at === 'string' && Number.isFinite(Date.parse(status.gateway_last_seen_at))))) {
+    || !(status.gateway_last_seen_at === null || (typeof status.gateway_last_seen_at === 'string' && Number.isFinite(Date.parse(status.gateway_last_seen_at))))
+    || !['connected', 'reconnecting', 'offline', 'unknown'].includes(status.camera_state ?? '')
+    || !['discovering', 'found', 'not_found', 'unknown'].includes(discoveryState)
+    || !['running', 'starting', 'error', 'stale', 'offline'].includes(status.detection_state ?? '')
+    || !['monitoring', 'initializing', 'waiting', 'error', 'stale', 'offline'].includes(status.counting_state ?? '')
+    || !['connected', 'degraded', 'unknown'].includes(status.api_sync_state ?? '')
+    || typeof status.detection_online !== 'boolean' || typeof status.counting_online !== 'boolean'
+    || !(status.detection_last_seen_at === null || (typeof status.detection_last_seen_at === 'string' && Number.isFinite(Date.parse(status.detection_last_seen_at))))
+    || !(status.counting_last_update_at === null || (typeof status.counting_last_update_at === 'string' && Number.isFinite(Date.parse(status.counting_last_update_at))))) {
     throw new Error('Hindi wastong status ang ibinalik ng camera gateway.');
   }
-  return status as FarmCameraStatus;
+  return { ...status, camera_discovery_state: discoveryState } as FarmCameraStatus;
 }
 
 function appendBytes(left: Uint8Array, right: Uint8Array): Uint8Array<ArrayBuffer> {

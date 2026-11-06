@@ -37,6 +37,9 @@ class GateCrossingTracker:
         detections: list[dict[str, Any]],
         frame_height: int,
         now: float | None = None,
+        *,
+        allow_crossings: bool = True,
+        freeze_sides: bool = False,
     ) -> list[dict[str, Any]]:
         if frame_height <= 0:
             return []
@@ -70,12 +73,28 @@ class GateCrossingTracker:
                 confidence = 0.0
 
             if side is not None and previous and previous["side"] != side:
+                if freeze_sides:
+                    previous["last_seen"] = observed_at
+                    previous["animal_type"] = animal_type
+                    previous["confidence"] = float(confidence)
+                    continue
+                if not allow_crossings:
+                    previous["side"] = side
+                    previous["candidate_side"] = side
+                    previous["candidate_hits"] = 0
+                    previous["animal_type"] = animal_type
+                    previous["stable_hits"] = 1
+                    previous["confidence"] = float(confidence)
+                    previous["last_seen"] = observed_at
+                    continue
                 if observed_at - previous["last_seen"] > self.max_gap_seconds:
                     previous["side"] = side
                     previous["candidate_side"] = side
                     previous["candidate_hits"] = 0
                     previous["animal_type"] = animal_type
+                    previous["confidence"] = float(confidence)
                     previous["last_seen"] = observed_at
+                    previous["stable_hits"] = 1
                     continue
                 if previous.get("candidate_side") == side:
                     previous["candidate_hits"] = int(previous.get("candidate_hits", 0)) + 1
@@ -84,9 +103,8 @@ class GateCrossingTracker:
                     previous["candidate_hits"] = 1
                 if previous["candidate_hits"] >= 2:
                     gap = observed_at - previous["last_seen"]
-                    same_species = previous["animal_type"] == animal_type
                     last_event_at = previous.get("last_event_at", float("-inf"))
-                    if gap <= self.max_gap_seconds and same_species and observed_at - last_event_at >= self.duplicate_window_seconds:
+                    if gap <= self.max_gap_seconds and observed_at - last_event_at >= self.duplicate_window_seconds:
                         top_to_bottom = previous["side"] == "top" and side == "bottom"
                         enters = top_to_bottom == (self.entry_flow == "top-to-bottom")
                         event: dict[str, Any] = {
@@ -102,7 +120,9 @@ class GateCrossingTracker:
                         crossings.append(event)
                         previous["last_event_at"] = observed_at
                     previous["side"] = side
+                    previous["stable_hits"] = 1
                     previous["animal_type"] = animal_type
+                    previous["confidence"] = float(confidence)
                     previous["candidate_side"] = side
                     previous["candidate_hits"] = 0
             elif previous and side is None:
@@ -110,22 +130,68 @@ class GateCrossingTracker:
                 # the crossing line cannot invent an IN/OUT event.
                 previous["candidate_side"] = None
                 previous["candidate_hits"] = 0
-            elif side is not None:
+            elif side is not None and previous is None:
                 self._tracks[tracking_id] = {
                     "side": side,
                     "animal_type": animal_type,
+                    "confidence": float(confidence),
                     "last_seen": observed_at,
                     "last_event_at": previous.get("last_event_at", float("-inf")) if previous else float("-inf"),
                     "candidate_side": side,
                     "candidate_hits": 0,
+                    "stable_hits": 0,
                 }
 
             current = self._tracks.get(tracking_id)
             if current:
                 current["last_seen"] = observed_at
+                current["animal_type"] = animal_type
+                current["confidence"] = float(confidence)
+                if side is not None and current.get("side") == side:
+                    current["stable_hits"] = int(current.get("stable_hits", 0)) + 1
 
         self._tracks = {
             tracking_id: state for tracking_id, state in self._tracks.items()
             if tracking_id in current_ids or observed_at - state["last_seen"] <= self.track_ttl_seconds
         }
         return crossings
+
+    def stable_inside_tracks(
+        self,
+        now: float | None = None,
+        *,
+        inside_side: str = "bottom",
+        min_hits: int = 3,
+        max_age_seconds: float = 3.0,
+    ) -> list[dict[str, Any]]:
+        """Return currently visible tracks whose side has stabilized during the census."""
+        if inside_side not in {"top", "bottom"}:
+            raise ValueError("Inside side must be top or bottom.")
+        observed_at = time.monotonic() if now is None else now
+        return [
+            {
+                "tracking_id": tracking_id,
+                "animal_type": str(state["animal_type"]),
+                "confidence": float(state.get("confidence", 0.0)),
+            }
+            for tracking_id, state in self._tracks.items()
+            if state.get("side") == inside_side
+            and int(state.get("stable_hits", 0)) >= min_hits
+            and observed_at - float(state.get("last_seen", 0.0)) <= max_age_seconds
+        ]
+
+    def track_state_counts(
+        self,
+        now: float | None = None,
+        *,
+        inside_side: str = "bottom",
+        max_age_seconds: float = 3.0,
+    ) -> dict[str, int]:
+        observed_at = time.monotonic() if now is None else now
+        active = [
+            state for state in self._tracks.values()
+            if observed_at - float(state.get("last_seen", 0.0)) <= max_age_seconds
+        ]
+        inside = sum(state.get("side") == inside_side for state in active)
+        outside = sum(state.get("side") in {"top", "bottom"} and state.get("side") != inside_side for state in active)
+        return {"tracks": len(active), "inside": inside, "outside": outside}

@@ -37,11 +37,24 @@ _PIL_IMAGE_OPEN = Image.open
 
 logger = logging.getLogger("ml-server.species")
 
+
+def _bounded_float_setting(name: str, default: float, minimum: float, maximum: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+        if value != value or value in (float("inf"), float("-inf")):
+            return default
+        return max(minimum, min(maximum, value))
+    except (TypeError, ValueError):
+        return default
+
+
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(10 * 1024 * 1024)))
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "20000000"))
-CONFIDENCE_THRESHOLD = float(os.getenv("YOLO_CONFIDENCE_THRESHOLD", "0.60"))
+CONFIDENCE_THRESHOLD = _bounded_float_setting("YOLO_CONFIDENCE_THRESHOLD", 0.35, 0.05, 0.95)
 IMAGE_SIZE = int(os.getenv("YOLO_IMAGE_SIZE", "640"))
 MAX_DETECTIONS = int(os.getenv("YOLO_MAX_DETECTIONS", "50"))
+NMS_IOU_THRESHOLD = _bounded_float_setting("YOLO_NMS_IOU_THRESHOLD", 0.55, 0.1, 0.9)
+DUPLICATE_BOX_IOU_THRESHOLD = _bounded_float_setting("YOLO_DUPLICATE_IOU_THRESHOLD", 0.65, 0.3, 0.95)
 PERSON_MODEL_NAME = os.getenv("YOLO_PERSON_MODEL_NAME", "yolo11n.pt").strip() or "yolo11n.pt"
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[1] / "models" / "active" / "best.pt"
 MODEL_PATH = Path(os.getenv("YOLO_SPECIES_MODEL_PATH", str(DEFAULT_MODEL_PATH)))
@@ -56,6 +69,7 @@ _model: Any = None
 _person_model: Any = None
 _model_error: str | None = None
 _person_model_error: str | None = None
+_person_model_retry_after = 0.0
 _model_sha256: str | None = None
 _model_lock = threading.RLock()
 _person_model_lock = threading.RLock()
@@ -194,10 +208,12 @@ def load_species_model() -> Any:
 
 def load_person_guard_model() -> Any:
     """Load a COCO person detector used to reject people misclassified as livestock."""
-    global _person_model, _person_model_error
+    global _person_model, _person_model_error, _person_model_retry_after
     with _person_model_lock:
         if _person_model is not None:
             return _person_model
+        if _person_model_error and time.monotonic() < _person_model_retry_after:
+            raise SpeciesModelUnavailable(_person_model_error)
         try:
             from ultralytics import YOLO
 
@@ -210,12 +226,14 @@ def load_person_guard_model() -> Any:
                 raise SpeciesModelUnavailable(_person_model_error)
             _person_model = candidate
             _person_model_error = None
+            _person_model_retry_after = 0.0
             logger.info("COCO person guard model loaded.")
             return _person_model
         except SpeciesModelUnavailable:
             raise
         except Exception as error:
             _person_model_error = "The person guard model could not be loaded."
+            _person_model_retry_after = time.monotonic() + 300
             logger.exception("Could not load COCO person guard model: %s", error)
             raise SpeciesModelUnavailable(_person_model_error) from error
 
@@ -263,6 +281,37 @@ def _is_person_detection(
         ):
             return True
     return False
+
+
+def _suppress_duplicate_predictions(predictions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop highly overlapping same-frame boxes, including class-flipped duplicates."""
+    ordered = sorted(predictions, key=lambda item: float(item.get("confidence", 0.0)), reverse=True)
+    kept: list[dict[str, Any]] = []
+    for candidate in ordered:
+        box = candidate.get("bbox", {})
+        try:
+            x1, y1, x2, y2 = (float(box[key]) for key in ("x1", "y1", "x2", "y2"))
+        except (KeyError, TypeError, ValueError):
+            kept.append(candidate)
+            continue
+        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        duplicate = False
+        for accepted in kept:
+            other = accepted.get("bbox", {})
+            try:
+                ox1, oy1, ox2, oy2 = (float(other[key]) for key in ("x1", "y1", "x2", "y2"))
+            except (KeyError, TypeError, ValueError):
+                continue
+            intersection = max(0.0, min(x2, ox2) - max(x1, ox1)) * max(0.0, min(y2, oy2) - max(y1, oy1))
+            other_area = max(0.0, ox2 - ox1) * max(0.0, oy2 - oy1)
+            union = area + other_area - intersection
+            iou = intersection / union if union > 0 else 0.0
+            if iou >= DUPLICATE_BOX_IOU_THRESHOLD:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(candidate)
+    return kept
 
 
 def _decode_qr_codes_in_ear_region(
@@ -439,12 +488,24 @@ def detect(
     persist_tracking: bool = False,
     device: str | None = None,
     include_identification: bool = True,
+    include_diagnostics: bool = False,
     identification_max_detections: int | None = None,
     identification_line_y: float | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     try:
-        people = _person_boxes(image, device=device)
+        try:
+            people = _person_boxes(image, device=device)
+            person_guard_available = True
+        except SpeciesModelUnavailable:
+            people = []
+            person_guard_available = False
+        except Exception as error:
+            # The person guard is an optional false-positive filter. Its weights
+            # must not prevent the primary goat/sheep model from running.
+            logger.warning("Person guard unavailable; continuing full-frame goat/sheep detection (%s).", error)
+            people = []
+            person_guard_available = False
         model = _load_model()
         if persist_tracking:
             result = model.track(
@@ -452,17 +513,32 @@ def detect(
                 conf=CONFIDENCE_THRESHOLD,
                 imgsz=IMAGE_SIZE,
                 max_det=MAX_DETECTIONS,
+                iou=NMS_IOU_THRESHOLD,
                 tracker="bytetrack.yaml",
                 persist=True,
                 verbose=False,
                 **({"device": device} if device is not None else {}),
             )[0]
         else:
-            result = model.predict(image, conf=CONFIDENCE_THRESHOLD, imgsz=IMAGE_SIZE, max_det=MAX_DETECTIONS, verbose=False)[0]
+            result = model.predict(
+                image,
+                conf=CONFIDENCE_THRESHOLD,
+                imgsz=IMAGE_SIZE,
+                max_det=MAX_DETECTIONS,
+                iou=NMS_IOU_THRESHOLD,
+                verbose=False,
+            )[0]
         names = model.names
         predictions: list[dict[str, Any]] = []
         counts = {"goat": 0, "sheep": 0}
         boxes = result.boxes
+        raw_detections = 0
+        if boxes is not None:
+            for raw_box in boxes:
+                raw_class_id = int(raw_box.cls[0].item())
+                raw_class = str(names[raw_class_id] if not isinstance(names, dict) else names[raw_class_id]).strip().lower()
+                if raw_class in counts:
+                    raw_detections += 1
         qr_decoder = cv2.QRCodeDetector() if include_identification else None
         identification_indices: set[int] | None = None
         if include_identification and identification_max_detections is not None:
@@ -513,9 +589,25 @@ def detect(
                     predictions[-1]["tracking_id"] = str(int(boxes.id[box_index].item()))
                 counts[class_name] += 1
 
+        predictions = _suppress_duplicate_predictions(predictions)
+        counts = {
+            "goat": sum(prediction.get("class") == "goat" for prediction in predictions),
+            "sheep": sum(prediction.get("class") == "sheep" for prediction in predictions),
+        }
         latency_ms = (time.perf_counter() - started) * 1000
+        if include_diagnostics:
+            logger.info(
+                "YOLO full-frame stage: detections_raw=%s detections_after_filter=%s person_guard_available=%s confidence_threshold=%.3f image_size=%s source=%sx%s.",
+                raw_detections,
+                len(predictions),
+                person_guard_available,
+                CONFIDENCE_THRESHOLD,
+                IMAGE_SIZE,
+                image.width,
+                image.height,
+            )
         _record_inference(True, latency_ms, counts)
-        return {
+        response = {
             "success": True,
             "counts": {
                 "goat": counts["goat"],
@@ -527,6 +619,13 @@ def detect(
             "inference_ms": round(latency_ms, 2),
             "image": {"width": image.width, "height": image.height},
         }
+        if include_diagnostics:
+            response["diagnostics"] = {
+                "detections_raw": raw_detections,
+                "detections_after_filter": len(predictions),
+                "person_guard_available": person_guard_available,
+            }
+        return response
     except SpeciesModelUnavailable:
         _record_inference(False, (time.perf_counter() - started) * 1000)
         raise

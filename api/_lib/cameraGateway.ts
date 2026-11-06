@@ -27,6 +27,16 @@ export interface CameraCountPayload {
   }>;
   config_revision?: number;
   crossings?: CameraEventIngress[];
+  initial_occupancy_scan?: {
+    session_id: string;
+    animals: Array<{
+      event_key: string;
+      tracking_id: string;
+      animal_type: 'goat' | 'sheep';
+      confidence: number;
+      config_revision: number;
+    }>;
+  };
   frame_sequence?: number;
   detected_at?: string;
 }
@@ -40,6 +50,7 @@ export interface CameraGateSettings {
   gateway_seen_at: string | null;
   gateway_acknowledged: boolean;
   active_session_id: string | null;
+  initial_occupancy_complete: boolean;
 }
 
 export interface CameraCrossingInput {
@@ -79,6 +90,14 @@ export interface CameraCountingProgress {
   entered_goats: number;
   entered_sheep: number;
   entered_total: number;
+  initial_inside_goats: number;
+  initial_inside_sheep: number;
+  initial_inside_total: number;
+  inside_goats: number;
+  inside_sheep: number;
+  inside_total: number;
+  final_inside_total: number | null;
+  initial_occupancy_completed_at: string | null;
   missing_goats: number;
   missing_sheep: number;
   required_total: number;
@@ -179,6 +198,7 @@ export function getCameraGateSettings(): CameraGateSettings {
     gateway_seen_at: null,
     gateway_acknowledged: false,
     active_session_id: null,
+    initial_occupancy_complete: true,
   };
 }
 
@@ -195,6 +215,7 @@ function mapCameraGateSettings(row: Record<string, unknown>): CameraGateSettings
     gateway_seen_at: seenAt,
     gateway_acknowledged: revision > 0 && acknowledgedRevision === revision,
     active_session_id: typeof row.active_session_id === 'string' ? row.active_session_id : null,
+    initial_occupancy_complete: false,
   };
 }
 
@@ -207,10 +228,14 @@ export async function loadCameraGateSettings(userId: string): Promise<CameraGate
   if (error) throw new Error(error.message);
   const settings = data ? mapCameraGateSettings(data as Record<string, unknown>) : getCameraGateSettings();
   const { data: activeSession, error: sessionError } = await client.from('counting_sessions')
-    .select('id').eq('user_id', userId).eq('camera_id', 'C320WS-01')
+    .select('id,initial_occupancy_completed_at').eq('user_id', userId).eq('camera_id', 'C320WS-01')
     .eq('session_type', 'OVERNIGHT_RETURN').eq('status', 'ONGOING').maybeSingle();
   if (sessionError) throw new Error(sessionError.message);
-  return { ...settings, active_session_id: typeof activeSession?.id === 'string' ? activeSession.id : null };
+  return {
+    ...settings,
+    active_session_id: typeof activeSession?.id === 'string' ? activeSession.id : null,
+    initial_occupancy_complete: !activeSession || typeof activeSession.initial_occupancy_completed_at === 'string',
+  };
 }
 
 export async function saveCameraGateSettings(
@@ -255,6 +280,87 @@ export async function persistCameraCountingCrossings(userId: string, crossings: 
     .filter((result: unknown) => result && typeof result === 'object'
       && typeof (result as Record<string, unknown>).event_key === 'string')
     .map((result: Record<string, unknown>) => result.event_key as string);
+}
+
+export async function persistCameraInitialOccupancy(
+  userId: string,
+  scan: NonNullable<CameraCountPayload['initial_occupancy_scan']>,
+): Promise<boolean> {
+  const client = getSupabaseServiceRole();
+  if (!client) throw new Error('Initial camera occupancy database access is not configured.');
+  const { data, error } = await client.rpc('complete_camera_initial_occupancy_scan', {
+    p_user_id: userId,
+    p_session_id: scan.session_id,
+    p_animals: scan.animals,
+    p_camera_id: 'C320WS-01',
+  });
+  if (error) throw new Error(error.message);
+  const result = Array.isArray(data) ? data[0] : data;
+  return Boolean(result && typeof result === 'object' && (result as Record<string, unknown>).acknowledged === true);
+}
+
+export interface CameraGatewayRuntimeStatus {
+  camera_state: 'connected' | 'reconnecting' | 'offline' | 'unknown';
+  detection_state: 'running' | 'starting' | 'error' | 'stale' | 'offline';
+  counting_state: 'monitoring' | 'initializing' | 'waiting' | 'error' | 'stale' | 'offline';
+  api_sync_state: 'connected' | 'degraded' | 'unknown';
+  last_frame_received_at: string | null;
+  detection_last_seen_at: string | null;
+  counting_last_update_at: string | null;
+  detected_animal_count: number | null;
+  inside_track_count: number;
+  outside_track_count: number;
+  new_entry_count: number;
+  initial_occupancy_count: number | null;
+  camera_discovery_state?: 'discovering' | 'found' | 'not_found' | 'unknown';
+  camera_mac?: string | null;
+  current_camera_ip?: string | null;
+  camera_last_discovered_at?: string | null;
+  updated_at: string;
+}
+
+export async function persistCameraGatewayRuntimeStatus(
+  userId: string,
+  status: CameraGatewayRuntimeStatus,
+): Promise<void> {
+  const client = getSupabaseServiceRole();
+  if (!client) throw new Error('Camera runtime status database access is not configured.');
+  const { error } = await client.rpc('record_camera_gateway_runtime_status', {
+    p_user_id: userId,
+    p_camera_state: status.camera_state,
+    p_detection_state: status.detection_state,
+    p_counting_state: status.counting_state,
+    p_api_sync_state: status.api_sync_state,
+    p_last_frame_received_at: status.last_frame_received_at,
+    p_detection_last_seen_at: status.detection_last_seen_at,
+    p_counting_last_update_at: status.counting_last_update_at,
+    p_detected_animal_count: status.detected_animal_count,
+    p_inside_track_count: status.inside_track_count,
+    p_outside_track_count: status.outside_track_count,
+    p_new_entry_count: status.new_entry_count,
+    p_initial_occupancy_count: status.initial_occupancy_count,
+  });
+  if (error) throw new Error(error.message);
+    if (status.camera_discovery_state !== undefined) {
+      const { error: discoveryError } = await client.rpc('record_camera_gateway_discovery_status', {
+        p_user_id: userId,
+        p_discovery_state: status.camera_discovery_state,
+        p_camera_mac: status.camera_mac ?? null,
+        p_current_camera_ip: status.current_camera_ip ?? null,
+        p_last_discovered_at: status.camera_last_discovered_at ?? null,
+      });
+      if (discoveryError) throw new Error(discoveryError.message);
+    }
+}
+
+export async function loadCameraGatewayRuntimeStatus(userId: string): Promise<CameraGatewayRuntimeStatus | null> {
+  const client = getSupabaseServiceRole();
+  if (!client) throw new Error('Camera runtime status database access is not configured.');
+  const { data, error } = await client.from('camera_gateway_runtime_status')
+      .select('camera_state,detection_state,counting_state,api_sync_state,last_frame_received_at,detection_last_seen_at,counting_last_update_at,detected_animal_count,inside_track_count,outside_track_count,new_entry_count,initial_occupancy_count,camera_discovery_state,camera_mac,current_camera_ip,camera_last_discovered_at,updated_at')
+    .eq('user_id', userId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as CameraGatewayRuntimeStatus | null;
 }
 
 export async function persistCameraGatewayHeartbeat(userId: string): Promise<void> {
@@ -555,7 +661,12 @@ export function activeCameraFrame(): Buffer | null {
 
 export function storeCameraCount(count: CameraCountPayload): void {
   const state = getCameraGatewayState();
-  const { crossings: _crossings, config_revision: _configRevision, ...visibleCount } = count;
+  const {
+    crossings: _crossings,
+    config_revision: _configRevision,
+    initial_occupancy_scan: _initialOccupancyScan,
+    ...visibleCount
+  } = count;
   state.count = visibleCount;
   state.countReceivedAt = Date.now();
   state.countSequence += 1;

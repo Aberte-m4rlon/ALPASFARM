@@ -94,6 +94,7 @@ export interface FarmCameraGateSettings {
   gateway_seen_at?: string | null;
   gateway_acknowledged?: boolean;
   active_session_id?: string | null;
+  initial_occupancy_complete?: boolean;
 }
 
 export type GateActivityLabel = 'grazing' | 'running' | 'sitting' | 'standing' | 'walking';
@@ -304,7 +305,8 @@ export async function getFarmCameraGateSettings(): Promise<FarmCameraGateSetting
     settings.entry_flow !== 'top-to-bottom' ||
     (settings.inside_side !== undefined && settings.inside_side !== 'top' && settings.inside_side !== 'bottom') ||
     (settings.revision !== undefined && (!Number.isSafeInteger(settings.revision) || settings.revision < 0)) ||
-    (settings.gateway_acknowledged !== undefined && typeof settings.gateway_acknowledged !== 'boolean')) {
+    (settings.gateway_acknowledged !== undefined && typeof settings.gateway_acknowledged !== 'boolean') ||
+    (settings.initial_occupancy_complete !== undefined && typeof settings.initial_occupancy_complete !== 'boolean')) {
     throw new Error('Hindi wastong pwesto ng counting line.');
   }
   return settings;
